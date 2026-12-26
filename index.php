@@ -57,6 +57,7 @@
         <button class="nav-item" data-view="parties"><span class="nav-icon">📒</span><span>Parties &amp; Ledgers</span></button>
         <button class="nav-item" data-view="bills"><span class="nav-icon">🧾</span><span>Bills &amp; Returns</span></button>
         <button class="nav-item" data-view="payments"><span class="nav-icon">💵</span><span>Recoveries &amp; Payments</span></button>
+        <button class="nav-item" data-view="raw_material"><span class="nav-icon">⚖️</span><span>Raw Material &amp; Scrap</span></button>
         <button class="nav-item" data-view="products"><span class="nav-icon">🪑</span><span>Models &amp; Categories</span></button>
         <button class="nav-item" data-view="expenses"><span class="nav-icon">📉</span><span>Expense Accounts</span></button>
         <button class="nav-item" data-view="staff"><span class="nav-icon">👷</span><span>Staff &amp; Salaries</span></button>

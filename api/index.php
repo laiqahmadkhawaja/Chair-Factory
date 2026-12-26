@@ -48,6 +48,20 @@ function compute_account_balance(PDO $pdo, int $accountId, float $opening): floa
     return $opening + $inPay + $inTr - $outPay - $outExp - $outStaff - $outTr;
 }
 
+function get_party_material_summary(PDO $pdo, int $partyId): array {
+    $inKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='MaterialIn'")->fetchColumn();
+    $scrapEntryKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='ScrapOut'")->fetchColumn();
+    $usedBillKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM bills WHERE party_id=$partyId AND bill_type IN ('JobWork','Sale')")->fetchColumn();
+    $scrapBillKg = (float)$pdo->query("SELECT COALESCE(SUM(scrap_kg),0) FROM bills WHERE party_id=$partyId AND bill_type IN ('JobWork','Sale')")->fetchColumn();
+    $scrapTotal = $scrapEntryKg + $scrapBillKg;
+    return [
+        'material_in_kg' => $inKg,
+        'used_kg' => $usedBillKg,
+        'scrap_kg' => $scrapTotal,
+        'balance_kg' => $inKg - $usedBillKg - $scrapTotal,
+    ];
+}
+
 try {
     $driver = null;
     $pdo = get_db($driver);
@@ -342,6 +356,7 @@ try {
                 $pt['total_returns'] = $totalReturns;
                 $pt['total_payments'] = $totalPayments;
                 $pt['current_balance'] = (float)$pt['opening_balance'] + $totalBills - $totalReturns - $totalPayments;
+                $pt['material_balance_kg'] = get_party_material_summary($pdo, $pid)['balance_kg'];
             }
             unset($pt);
             json_response(['parties' => $parties]);
@@ -464,6 +479,7 @@ try {
 
             json_response([
                 'party' => $party,
+                'material_summary' => get_party_material_summary($pdo, $partyId),
                 'brought_forward' => $bf,
                 'total_debit' => $totDebit,
                 'total_credit' => $totCredit,
@@ -505,6 +521,8 @@ try {
             $partyId = (int)($in['party_id'] ?? 0);
             $billDate = trim((string)($in['bill_date'] ?? date('Y-m-d')));
             $discount = max(0.0, (float)($in['discount'] ?? 0));
+            $weightKg = max(0.0, (float)($in['weight_kg'] ?? 0));
+            $scrapKg = max(0.0, (float)($in['scrap_kg'] ?? 0));
             $paidNow = max(0.0, (float)($in['paid_amount'] ?? 0));
             $accountId = (int)($in['account_id'] ?? 0);
             $notes = trim((string)($in['notes'] ?? ''));
@@ -535,8 +553,8 @@ try {
                 $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id),0)+1001 FROM bills")->fetchColumn();
                 $billNo = $prefix . $nextNum;
 
-                $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?)")
-                    ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $notes, $user['id']]);
+                $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, weight_kg, scrap_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $user['id']]);
                 $billId = (int)$pdo->lastInsertId();
 
                 $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, unit_price, line_total) VALUES (?,?,?,?,?)");
@@ -823,6 +841,50 @@ try {
 
             $pdo->prepare("INSERT INTO staff_transactions (staff_id, tx_type, account_id, tx_date, amount, notes, created_by) VALUES (?,?,?,?,?,?,?)")
                 ->execute([$sid, $type, $accId, $date, $amount, $notes, $user['id']]);
+            json_response(['ok' => true]);
+        }
+
+        /* ---------------- RAW MATERIAL & SCRAP (KG / BAGS) ---------------- */
+        case 'raw_materials': {
+            $entries = $pdo->query("
+                SELECT rm.*, p.name AS party_name, p.city AS party_city
+                FROM raw_material_entries rm
+                JOIN parties p ON p.id = rm.party_id
+                ORDER BY rm.entry_date DESC, rm.id DESC
+            ")->fetchAll();
+            $parties = $pdo->query("SELECT id, name, city FROM parties WHERE party_type='Customer' ORDER BY name ASC")->fetchAll();
+            $summary = [];
+            foreach ($parties as $pt) {
+                $ms = get_party_material_summary($pdo, (int)$pt['id']);
+                $summary[] = array_merge($pt, $ms);
+            }
+            json_response(['entries' => $entries, 'summary' => $summary]);
+        }
+
+        case 'create_raw_material': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $partyId = (int)($in['party_id'] ?? 0);
+            $entryType = ($in['entry_type'] ?? 'MaterialIn') === 'ScrapOut' ? 'ScrapOut' : 'MaterialIn';
+            $entryDate = trim((string)($in['entry_date'] ?? date('Y-m-d')));
+            $materialName = trim((string)($in['material_name'] ?? 'PP Dana / Granules'));
+            $bags = max(0.0, (float)($in['bags'] ?? 0));
+            $weightKg = (float)($in['weight_kg'] ?? 0);
+            $notes = trim((string)($in['notes'] ?? ''));
+            if ($partyId <= 0 || $weightKg <= 0) {
+                json_response(['error' => 'Party and positive weight (KG) are required'], 422);
+            }
+            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
+                ->execute([$partyId, $entryType, $entryDate, $materialName, $bags, $weightKg, $notes, $user['id']]);
+            json_response(['ok' => true]);
+        }
+
+        case 'delete_raw_material': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $pdo->prepare("DELETE FROM raw_material_entries WHERE id=?")->execute([$id]);
             json_response(['ok' => true]);
         }
 

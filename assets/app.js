@@ -182,6 +182,7 @@
       bills: 'Bills & Returns',
       new_bill: 'Create New Bill',
       payments: 'Recoveries & Payments',
+      raw_material: 'Raw Material & Scrap (KG / Bags)',
       products: 'Products & Categories',
       expenses: 'Expense Accounts',
       staff: 'Staff & Salaries',
@@ -225,6 +226,7 @@
       else if (view === 'bills') await renderBills();
       else if (view === 'new_bill') await renderNewBill(extra);
       else if (view === 'payments') await renderPayments();
+      else if (view === 'raw_material') await renderRawMaterial();
       else if (view === 'products') await renderProducts();
       else if (view === 'expenses') await renderExpenses();
       else if (view === 'staff') await renderStaff();
@@ -533,6 +535,7 @@
           <div>
             <div class="card-title">${esc(p.name)} <span class="badge ${isSup ? 'badge-amber' : 'badge-teal'}">${esc(p.party_type)}</span></div>
             <div class="party-meta">${esc(p.city)} ${p.phone ? '• ' + esc(p.phone) : ''} ${p.address ? '• ' + esc(p.address) : ''}</div>
+            ${!isSup && data.material_summary ? `<div class="party-meta" style="margin-top:4px">⚖️ Dana In: <strong>${data.material_summary.material_in_kg} kg</strong> • Used: <strong>${data.material_summary.used_kg} kg</strong> • Scrap: <strong>${data.material_summary.scrap_kg} kg</strong> • Remaining: <strong style="color:var(--primary)">${data.material_summary.balance_kg} kg</strong></div>` : ''}
           </div>
           <div style="text-align:right">
             <div class="kpi-label">${isSup ? 'Payable Balance' : 'Receivable Balance'}</div>
@@ -751,7 +754,8 @@
             ${b.party_address ? '<br>' + esc(b.party_address) : ''}
           </div>
           <div style="text-align:right">
-            ${b.notes ? `<strong>Notes / Bilty:</strong> ${esc(b.notes)}` : ''}
+            ${b.weight_kg > 0 ? `<div><strong>Weight Out:</strong> ${b.weight_kg} kg ${b.scrap_kg > 0 ? `• <strong>Scrap:</strong> ${b.scrap_kg} kg` : ''}</div>` : ''}
+            ${b.notes ? `<div><strong>Notes / Bilty:</strong> ${esc(b.notes)}</div>` : ''}
           </div>
         </div>
         <table class="excel-grid">
@@ -836,6 +840,113 @@
       })
     );
     initDataTables($content);
+  }
+
+  /* ---------------- 5B. RAW MATERIAL & SCRAP (KG / BAGS) ---------------- */
+  async function renderRawMaterial() {
+    const res = await api('raw_materials');
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-scrap-out">+ Scrap / Waste Out (KG)</button>
+          <button class="btn btn-primary" id="btn-mat-in">+ Raw Material In (KG / Bags)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Party-Wise Raw Material (Dana) Balance</span></div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Party / Client</th><th class="text-right">Material In (KG)</th><th class="text-right">Used in Bills (KG)</th><th class="text-right">Scrap Out (KG)</th><th class="text-right">Remaining Dana (KG)</th><th class="text-right">Quick Entry</th></tr></thead>
+            <tbody>
+              ${res.summary
+                .map(
+                  (s) => `<tr>
+                    <td><strong>${esc(s.name)}</strong><div class="party-meta">${esc(s.city)}</div></td>
+                    <td class="text-right amt-credit">${s.material_in_kg} kg</td>
+                    <td class="text-right">${s.used_kg} kg</td>
+                    <td class="text-right amt-debit">${s.scrap_kg} kg</td>
+                    <td class="text-right"><strong>${s.balance_kg} kg</strong></td>
+                    <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-outline btn-sm" data-rm-in="${s.id}">+ In</button>
+                      <button class="btn btn-outline btn-sm" data-rm-sc="${s.id}">+ Scrap</button>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Raw Material &amp; Scrap Entries</span></div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Material</th><th class="text-right">Bags</th><th class="text-right">Weight (KG)</th><th>Notes</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${res.entries
+                .map(
+                  (e) => `<tr>
+                    <td>${esc(e.entry_date)}</td>
+                    <td><span class="badge ${e.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${e.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
+                    <td><strong>${esc(e.party_name)}</strong></td>
+                    <td>${esc(e.material_name)}</td>
+                    <td class="text-right">${e.bags || '-'}</td>
+                    <td class="text-right"><strong>${e.weight_kg} kg</strong></td>
+                    <td>${esc(e.notes || '-')}</td>
+                    <td class="text-right"><button class="btn btn-danger btn-sm" data-del-rm="${e.id}">Del</button></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-mat-in').addEventListener('click', () => openRawMaterialModal('MaterialIn'));
+    document.getElementById('btn-scrap-out').addEventListener('click', () => openRawMaterialModal('ScrapOut'));
+    $content.querySelectorAll('[data-rm-in]').forEach((b) =>
+      b.addEventListener('click', () => openRawMaterialModal('MaterialIn', Number(b.dataset.rmIn)))
+    );
+    $content.querySelectorAll('[data-rm-sc]').forEach((b) =>
+      b.addEventListener('click', () => openRawMaterialModal('ScrapOut', Number(b.dataset.rmSc)))
+    );
+    $content.querySelectorAll('[data-del-rm]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete this raw material entry?')) return;
+        await api('delete_raw_material', { method: 'POST', body: { id: Number(b.dataset.delRm) } });
+        showToast('Entry deleted');
+        renderRawMaterial();
+      })
+    );
+    initDataTables($content);
+  }
+
+  async function openRawMaterialModal(entryType = 'MaterialIn', prePartyId = null) {
+    await ensureLookups();
+    const list = state.parties.filter((p) => p.party_type === 'Customer');
+    openModal(
+      entryType === 'ScrapOut' ? 'Record Scrap / Waste Out (KG)' : 'Receive Party Raw Material (KG / Bags)',
+      `<form id="rm-form" class="form-grid">
+        <input type="hidden" name="entry_type" value="${entryType}" />
+        <div class="form-group full"><label>Party / Client *</label><select name="party_id" required><option value="">Select...</option>${list.map((p) => `<option value="${p.id}" ${prePartyId === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.city)})</option>`).join('')}</select></div>
+        <div class="form-group"><label>Date *</label><input class="input" type="date" name="entry_date" value="${todayStr()}" required /></div>
+        <div class="form-group"><label>Material Name</label><input class="input" name="material_name" value="${entryType === 'ScrapOut' ? 'Molding Scrap / Waste' : 'PP Dana / Granules'}" /></div>
+        <div class="form-group"><label>Bags (Optional)</label><input class="input" type="number" step="0.5" min="0" name="bags" value="0" /></div>
+        <div class="form-group"><label>Weight (KG) *</label><input class="input" type="number" step="0.01" min="0.1" name="weight_kg" required placeholder="e.g. 500" /></div>
+        <div class="form-group full"><label>Notes</label><input class="input" name="notes" placeholder="Optional vehicle / bilty / remarks" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Entry</button></div>
+      </form>`
+    );
+    document.getElementById('rm-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('create_raw_material', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
+      closeModal();
+      showToast('Raw material entry saved');
+      renderRawMaterial();
+    });
   }
 
   /* ---------------- 6. PRODUCTS & CATEGORIES ---------------- */
@@ -1398,6 +1509,16 @@
                 <span>Subtotal</span>
                 <strong id="nb-subtotal">Rs. 0</strong>
               </div>
+              <div class="form-grid" style="margin-bottom:10px">
+                <div class="form-group">
+                  <label>Weight Out (KG)</label>
+                  <input class="input" type="number" step="0.01" min="0" id="nb-weight-kg" value="0" placeholder="Open weight in KG" />
+                </div>
+                <div class="form-group">
+                  <label>Scrap / Waste (KG)</label>
+                  <input class="input" type="number" step="0.01" min="0" id="nb-scrap-kg" value="0" placeholder="Optional" />
+                </div>
+              </div>
               <div class="form-group" style="margin-bottom:10px">
                 <label>Discount (Rs.)</label>
                 <input class="input" type="number" min="0" id="nb-discount" value="0" />
@@ -1436,7 +1557,7 @@
         onSelect: (p) => {
           selectedPartyId = p ? p.id : null;
           document.getElementById('nb-party-info').innerHTML = p
-            ? `${esc(p.city)} • ${esc(p.phone)} • Current Balance: <strong>${fmtRs(p.current_balance)}</strong>`
+            ? `${esc(p.city)} • ${esc(p.phone)} • Balance: <strong>${fmtRs(p.current_balance)}</strong> • Dana: <strong>${p.material_balance_kg ?? 0} kg</strong>`
             : '';
           if (p) setTimeout(() => quickSS.focus(), 20);
         },
@@ -1622,6 +1743,8 @@
           bill_type: billType,
           party_id: party.id,
           bill_date: document.getElementById('nb-date').value,
+          weight_kg: Number(document.getElementById('nb-weight-kg').value || 0),
+          scrap_kg: Number(document.getElementById('nb-scrap-kg').value || 0),
           discount: Number(document.getElementById('nb-discount').value || 0),
           paid_amount: Number(document.getElementById('nb-paid').value || 0),
           account_id: Number(document.getElementById('nb-account').value || 0),
