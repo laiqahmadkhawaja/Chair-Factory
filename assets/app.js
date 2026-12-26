@@ -5,6 +5,8 @@
     partyTab: 'All',
     billTab: 'All',
     prodTab: 'products',
+    rmTab: 'entries',
+    rawMaterialItems: [],
     parties: [],
     products: [],
     categories: [],
@@ -82,6 +84,33 @@
     $modalTitle.textContent = title;
     $modalBody.innerHTML = html;
     $modalBackdrop.classList.remove('hidden');
+    enhanceSelects($modalBody);
+  }
+
+  function enhanceSelects(root) {
+    root.querySelectorAll('select').forEach((sel) => {
+      if (sel.dataset.ssEnhanced || sel.dataset.noSearch) return;
+      const opts = [...sel.options]
+        .filter((o) => o.value !== '')
+        .map((o, idx) => ({ id: idx + 1, value: o.value, label: o.textContent.trim() }));
+      if (opts.length < 2) return;
+      sel.dataset.ssEnhanced = '1';
+      sel.style.display = 'none';
+      const host = document.createElement('div');
+      host.className = 'ss-select-host';
+      sel.parentNode.insertBefore(host, sel.nextSibling);
+      const cur = opts.find((o) => o.value === sel.value);
+      createSearchSelect(host, {
+        placeholder: sel.options[0]?.value === '' ? sel.options[0].textContent : 'Search...',
+        items: opts,
+        getLabel: (o) => o.label,
+        value: cur ? cur.id : null,
+        onSelect: (o) => {
+          sel.value = o ? o.value : '';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        },
+      });
+    });
   }
 
   function closeModal() {
@@ -845,66 +874,103 @@
   /* ---------------- 5B. RAW MATERIAL & SCRAP (KG / BAGS) ---------------- */
   async function renderRawMaterial() {
     const res = await api('raw_materials');
+    state.rawMaterialItems = res.items || [];
     $content.innerHTML = `
       <div class="toolbar">
-        <div></div>
+        <div class="tabs">
+          <button class="tab-btn ${state.rmTab === 'entries' ? 'active' : ''}" data-rmtab="entries">Balances &amp; Entries</button>
+          <button class="tab-btn ${state.rmTab === 'catalog' ? 'active' : ''}" data-rmtab="catalog">Saved Raw Materials (${state.rawMaterialItems.length})</button>
+        </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-rm-catalog">+ Save Raw Material</button>
           <button class="btn btn-outline" id="btn-scrap-out">+ Scrap / Waste Out (KG)</button>
           <button class="btn btn-primary" id="btn-mat-in">+ Raw Material In (KG / Bags)</button>
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-header"><span class="card-title">Party-Wise Raw Material (Dana) Balance</span></div>
-        <div class="table-wrap">
-          <table class="dt-table">
-            <thead><tr><th>Party / Client</th><th class="text-right">Material In (KG)</th><th class="text-right">Used in Bills (KG)</th><th class="text-right">Scrap Out (KG)</th><th class="text-right">Remaining Dana (KG)</th><th class="text-right">Quick Entry</th></tr></thead>
-            <tbody>
-              ${res.summary
-                .map(
-                  (s) => `<tr>
-                    <td><strong>${esc(s.name)}</strong><div class="party-meta">${esc(s.city)}</div></td>
-                    <td class="text-right amt-credit">${s.material_in_kg} kg</td>
-                    <td class="text-right">${s.used_kg} kg</td>
-                    <td class="text-right amt-debit">${s.scrap_kg} kg</td>
-                    <td class="text-right"><strong>${s.balance_kg} kg</strong></td>
-                    <td class="text-right" style="white-space:nowrap">
-                      <button class="btn btn-outline btn-sm" data-rm-in="${s.id}">+ In</button>
-                      <button class="btn btn-outline btn-sm" data-rm-sc="${s.id}">+ Scrap</button>
-                    </td>
-                  </tr>`
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      ${
+        state.rmTab === 'catalog'
+          ? `<div class="card">
+              <div class="card-header"><span class="card-title">Saved Raw Materials Catalog (Name &amp; Category)</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Material Name</th><th>Category</th><th class="text-right">Actions</th></tr></thead>
+                  <tbody>
+                    ${state.rawMaterialItems
+                      .map(
+                        (it) => `<tr>
+                          <td><strong>${esc(it.name)}</strong></td>
+                          <td><span class="ss-tag">${esc(it.category)}</span></td>
+                          <td class="text-right" style="white-space:nowrap">
+                            <button class="btn btn-outline btn-sm" data-edit-rmi="${it.id}">Edit</button>
+                            <button class="btn btn-danger btn-sm" data-del-rmi="${it.id}">Del</button>
+                          </td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : `<div class="card">
+              <div class="card-header"><span class="card-title">Party-Wise Raw Material (Dana) Balance</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Party / Client</th><th class="text-right">Material In (KG)</th><th class="text-right">Used in Bills (KG)</th><th class="text-right">Scrap Out (KG)</th><th class="text-right">Remaining Dana (KG)</th><th class="text-right">Quick Entry</th></tr></thead>
+                  <tbody>
+                    ${res.summary
+                      .map(
+                        (s) => `<tr>
+                          <td><strong>${esc(s.name)}</strong><div class="party-meta">${esc(s.city)}</div></td>
+                          <td class="text-right amt-credit">${s.material_in_kg} kg</td>
+                          <td class="text-right">${s.used_kg} kg</td>
+                          <td class="text-right amt-debit">${s.scrap_kg} kg</td>
+                          <td class="text-right"><strong>${s.balance_kg} kg</strong></td>
+                          <td class="text-right" style="white-space:nowrap">
+                            <button class="btn btn-outline btn-sm" data-rm-in="${s.id}">+ In</button>
+                            <button class="btn btn-outline btn-sm" data-rm-sc="${s.id}">+ Scrap</button>
+                          </td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
 
-      <div class="card">
-        <div class="card-header"><span class="card-title">Raw Material &amp; Scrap Entries</span></div>
-        <div class="table-wrap">
-          <table class="dt-table">
-            <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Material</th><th class="text-right">Bags</th><th class="text-right">Weight (KG)</th><th>Notes</th><th class="text-right">Action</th></tr></thead>
-            <tbody>
-              ${res.entries
-                .map(
-                  (e) => `<tr>
-                    <td>${esc(e.entry_date)}</td>
-                    <td><span class="badge ${e.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${e.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
-                    <td><strong>${esc(e.party_name)}</strong></td>
-                    <td>${esc(e.material_name)}</td>
-                    <td class="text-right">${e.bags || '-'}</td>
-                    <td class="text-right"><strong>${e.weight_kg} kg</strong></td>
-                    <td>${esc(e.notes || '-')}</td>
-                    <td class="text-right"><button class="btn btn-danger btn-sm" data-del-rm="${e.id}">Del</button></td>
-                  </tr>`
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">Raw Material &amp; Scrap Entries</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Material</th><th class="text-right">Bags</th><th class="text-right">Weight (KG)</th><th>Notes</th><th class="text-right">Action</th></tr></thead>
+                  <tbody>
+                    ${res.entries
+                      .map(
+                        (e) => `<tr>
+                          <td>${esc(e.entry_date)}</td>
+                          <td><span class="badge ${e.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${e.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
+                          <td><strong>${esc(e.party_name)}</strong></td>
+                          <td><span class="ss-tag">${esc(e.material_name)}</span></td>
+                          <td class="text-right">${e.bags || '-'}</td>
+                          <td class="text-right"><strong>${e.weight_kg} kg</strong></td>
+                          <td>${esc(e.notes || '-')}</td>
+                          <td class="text-right"><button class="btn btn-danger btn-sm" data-del-rm="${e.id}">Del</button></td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+      }
     `;
+    $content.querySelectorAll('[data-rmtab]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.rmTab = b.dataset.rmtab;
+        renderRawMaterial();
+      })
+    );
+    document.getElementById('btn-rm-catalog').addEventListener('click', () => openRawMaterialItemModal());
     document.getElementById('btn-mat-in').addEventListener('click', () => openRawMaterialModal('MaterialIn'));
     document.getElementById('btn-scrap-out').addEventListener('click', () => openRawMaterialModal('ScrapOut'));
     $content.querySelectorAll('[data-rm-in]').forEach((b) =>
@@ -921,31 +987,88 @@
         renderRawMaterial();
       })
     );
+    $content.querySelectorAll('[data-edit-rmi]').forEach((b) =>
+      b.addEventListener('click', () => openRawMaterialItemModal(state.rawMaterialItems.find((x) => x.id === Number(b.dataset.editRmi))))
+    );
+    $content.querySelectorAll('[data-del-rmi]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete this saved raw material?')) return;
+        await api('delete_raw_material_item', { method: 'POST', body: { id: Number(b.dataset.delRmi) } });
+        showToast('Raw material deleted');
+        renderRawMaterial();
+      })
+    );
     initDataTables($content);
+  }
+
+  function openRawMaterialItemModal(item = null) {
+    openModal(
+      item ? 'Edit Raw Material' : 'Save Raw Material (Name & Category)',
+      `<form id="rmi-form" class="form-grid">
+        <div class="form-group full"><label>Raw Material Name *</label><input class="input" name="name" required value="${esc(item?.name || '')}" placeholder="e.g. PP Dana / HDPE / Masterbatch" /></div>
+        <div class="form-group full"><label>Category *</label><input class="input" name="category" required value="${esc(item?.category || 'Polymer / Dana')}" placeholder="e.g. Polymer / Dana, Filler, Scrap / Waste" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Raw Material</button></div>
+      </form>`
+    );
+    document.getElementById('rmi-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (item) fd.id = item.id;
+      await api('save_raw_material_item', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Raw material saved');
+      if (state.view === 'raw_material') renderRawMaterial();
+    });
   }
 
   async function openRawMaterialModal(entryType = 'MaterialIn', prePartyId = null) {
     await ensureLookups();
+    const rmRes = await api('raw_materials');
+    state.rawMaterialItems = rmRes.items || [];
     const list = state.parties.filter((p) => p.party_type === 'Customer');
+    const defaultMat = entryType === 'ScrapOut' ? 'Molding Scrap / Waste' : (state.rawMaterialItems[0]?.name || 'PP Dana / Granules');
+    const defaultCat = entryType === 'ScrapOut' ? 'Scrap / Waste' : (state.rawMaterialItems[0]?.category || 'Polymer / Dana');
+
     openModal(
       entryType === 'ScrapOut' ? 'Record Scrap / Waste Out (KG)' : 'Receive Party Raw Material (KG / Bags)',
       `<form id="rm-form" class="form-grid">
         <input type="hidden" name="entry_type" value="${entryType}" />
-        <div class="form-group full"><label>Party / Client *</label><select name="party_id" required><option value="">Select...</option>${list.map((p) => `<option value="${p.id}" ${prePartyId === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.city)})</option>`).join('')}</select></div>
+        <div class="form-group full"><label>Party / Client *</label><select name="party_id" required><option value="">Select party...</option>${list.map((p) => `<option value="${p.id}" ${prePartyId === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.city)})</option>`).join('')}</select></div>
         <div class="form-group"><label>Date *</label><input class="input" type="date" name="entry_date" value="${todayStr()}" required /></div>
-        <div class="form-group"><label>Material Name</label><input class="input" name="material_name" value="${entryType === 'ScrapOut' ? 'Molding Scrap / Waste' : 'PP Dana / Granules'}" /></div>
+        <div class="form-group"><label>Material Name (Search or Type New) *</label><div id="rm-name-ss"></div><input type="hidden" name="material_name" id="rm-name-val" value="${esc(defaultMat)}" /></div>
+        <div class="form-group"><label>Material Category (Auto-saved if new)</label><input class="input" name="material_category" id="rm-cat-val" value="${esc(defaultCat)}" /></div>
         <div class="form-group"><label>Bags (Optional)</label><input class="input" type="number" step="0.5" min="0" name="bags" value="0" /></div>
-        <div class="form-group"><label>Weight (KG) *</label><input class="input" type="number" step="0.01" min="0.1" name="weight_kg" required placeholder="e.g. 500" /></div>
+        <div class="form-group full"><label>Weight (KG) *</label><input class="input" type="number" step="0.01" min="0.1" name="weight_kg" required placeholder="e.g. 500" /></div>
         <div class="form-group full"><label>Notes</label><input class="input" name="notes" placeholder="Optional vehicle / bilty / remarks" /></div>
         <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Entry</button></div>
       </form>`
     );
+
+    const matchedItem = state.rawMaterialItems.find((x) => x.name === defaultMat);
+    createSearchSelect(document.getElementById('rm-name-ss'), {
+      placeholder: 'Search saved material or type new...',
+      items: state.rawMaterialItems,
+      getLabel: (it) => it.name,
+      getTag: (it) => it.category,
+      value: matchedItem ? matchedItem.id : null,
+      allowCustom: true,
+      initialText: defaultMat,
+      onSelect: (it, customText) => {
+        if (it) {
+          document.getElementById('rm-name-val').value = it.name;
+          document.getElementById('rm-cat-val').value = it.category;
+        } else if (customText !== undefined) {
+          document.getElementById('rm-name-val').value = customText;
+        }
+      },
+    });
+
     document.getElementById('rm-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       await api('create_raw_material', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
       closeModal();
       showToast('Raw material entry saved');
-      renderRawMaterial();
+      if (state.view === 'raw_material') renderRawMaterial();
     });
   }
 
@@ -1307,7 +1430,7 @@
     });
   }
 
-  function createSearchSelect(container, { placeholder = 'Search...', items = [], getLabel, getSub, value = null, onSelect, onEmptyEnter }) {
+  function createSearchSelect(container, { placeholder = 'Search...', items = [], getLabel, getSub, getTag, value = null, allowCustom = false, initialText = '', onSelect, onEmptyEnter }) {
     container.innerHTML = `<div class="ss-wrap"><input type="text" class="input ss-input" placeholder="${esc(placeholder)}" autocomplete="off" /><div class="ss-dropdown hidden"></div></div>`;
     const $inp = container.querySelector('.ss-input');
     const $dd = container.querySelector('.ss-dropdown');
@@ -1316,13 +1439,14 @@
     let userNavigated = false;
     let currentMatches = [];
     if (selected) $inp.value = getLabel(selected);
+    else if (allowCustom && initialText) $inp.value = initialText;
 
     const pick = (item) => {
       selected = item || null;
       userNavigated = false;
       $inp.value = selected ? getLabel(selected) : '';
       $dd.classList.add('hidden');
-      if (onSelect) onSelect(selected);
+      if (onSelect) onSelect(selected, $inp.value);
     };
 
     const highlight = () => {
@@ -1336,16 +1460,16 @@
     const renderList = (q = '') => {
       const s = q.trim().toLowerCase();
       currentMatches = items
-        .filter((it) => getLabel(it).toLowerCase().includes(s) || (getSub && getSub(it).toLowerCase().includes(s)))
+        .filter((it) => getLabel(it).toLowerCase().includes(s) || (getSub && getSub(it).toLowerCase().includes(s)) || (getTag && getTag(it).toLowerCase().includes(s)))
         .slice(0, 25);
       activeIdx = 0;
       $dd.innerHTML = currentMatches.length
         ? currentMatches
             .map(
-              (it, i) => `<div class="ss-opt ${i === 0 ? 'active' : ''}" data-id="${it.id}"><span>${esc(getLabel(it))}</span>${getSub ? `<small>${esc(getSub(it))}</small>` : ''}</div>`
+              (it, i) => `<div class="ss-opt ${i === 0 ? 'active' : ''}" data-id="${it.id}"><span>${esc(getLabel(it))}</span>${getTag ? `<span class="ss-tag">${esc(getTag(it))}</span>` : (getSub ? `<small>${esc(getSub(it))}</small>` : '')}</div>`
             )
             .join('')
-        : '<div class="ss-empty">No matching results</div>';
+        : (allowCustom && q.trim() ? `<div class="ss-empty">+ Use "${esc(q.trim())}" (auto-saves)</div>` : '<div class="ss-empty">No matching results</div>');
       $dd.querySelectorAll('.ss-opt').forEach((opt) => {
         opt.addEventListener('mousedown', (e) => {
           e.preventDefault();
@@ -1378,6 +1502,10 @@
     });
     $inp.addEventListener('input', () => {
       userNavigated = false;
+      if (allowCustom) {
+        selected = null;
+        if (onSelect) onSelect(null, $inp.value);
+      }
       renderList($inp.value);
       $dd.classList.remove('hidden');
       positionDropdown();
@@ -1716,6 +1844,7 @@
       document.addEventListener('keydown', window._nbKeyHandler);
 
       setTimeout(() => (preParty ? quickSS.focus() : partySS.focus()), 30);
+      enhanceSelects($content);
 
       const submitBill = async (andPrint = false) => {
         const party = partySS.getSelected();

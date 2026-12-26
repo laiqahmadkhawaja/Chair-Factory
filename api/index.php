@@ -858,7 +858,38 @@ try {
                 $ms = get_party_material_summary($pdo, (int)$pt['id']);
                 $summary[] = array_merge($pt, $ms);
             }
-            json_response(['entries' => $entries, 'summary' => $summary]);
+            $items = $pdo->query("SELECT * FROM raw_material_items ORDER BY name ASC")->fetchAll();
+            json_response(['entries' => $entries, 'summary' => $summary, 'items' => $items]);
+        }
+
+        case 'save_raw_material_item': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $name = trim((string)($in['name'] ?? ''));
+            $cat = trim((string)($in['category'] ?? 'Polymer / Dana'));
+            if ($name === '') json_response(['error' => 'Material name is required'], 422);
+            if ($id) {
+                $pdo->prepare("UPDATE raw_material_items SET name=?, category=? WHERE id=?")->execute([$name, $cat, $id]);
+            } else {
+                $exists = $pdo->prepare("SELECT id FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
+                $exists->execute([$name]);
+                if ($exists->fetchColumn()) {
+                    $pdo->prepare("UPDATE raw_material_items SET category=? WHERE LOWER(name)=LOWER(?)")->execute([$cat, $name]);
+                } else {
+                    $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$name, $cat]);
+                }
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'delete_raw_material_item': {
+            require_role(['Admin', 'Manager']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $pdo->prepare("DELETE FROM raw_material_items WHERE id=?")->execute([$id]);
+            json_response(['ok' => true]);
         }
 
         case 'create_raw_material': {
@@ -869,12 +900,21 @@ try {
             $entryType = ($in['entry_type'] ?? 'MaterialIn') === 'ScrapOut' ? 'ScrapOut' : 'MaterialIn';
             $entryDate = trim((string)($in['entry_date'] ?? date('Y-m-d')));
             $materialName = trim((string)($in['material_name'] ?? 'PP Dana / Granules'));
+            $materialCat = trim((string)($in['material_category'] ?? ($entryType === 'ScrapOut' ? 'Scrap / Waste' : 'Polymer / Dana')));
             $bags = max(0.0, (float)($in['bags'] ?? 0));
             $weightKg = (float)($in['weight_kg'] ?? 0);
             $notes = trim((string)($in['notes'] ?? ''));
-            if ($partyId <= 0 || $weightKg <= 0) {
-                json_response(['error' => 'Party and positive weight (KG) are required'], 422);
+            if ($partyId <= 0 || $weightKg <= 0 || $materialName === '') {
+                json_response(['error' => 'Party, material name, and positive weight (KG) are required'], 422);
             }
+
+            // Auto-save raw material name + category into catalog if not present
+            $chk = $pdo->prepare("SELECT id FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
+            $chk->execute([$materialName]);
+            if (!$chk->fetchColumn()) {
+                $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$materialName, $materialCat]);
+            }
+
             $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
                 ->execute([$partyId, $entryType, $entryDate, $materialName, $bags, $weightKg, $notes, $user['id']]);
             json_response(['ok' => true]);
