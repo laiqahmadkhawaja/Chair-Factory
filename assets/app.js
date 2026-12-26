@@ -572,7 +572,70 @@
       state.ledgerFilter.to = document.getElementById('led-to').value;
       renderLedger(partyId);
     });
-    document.getElementById('led-print').addEventListener('click', () => window.print());
+    document.getElementById('led-print').addEventListener('click', () => {
+      const period = (state.ledgerFilter.from || state.ledgerFilter.to)
+        ? `Period: ${state.ledgerFilter.from || 'Start'} to ${state.ledgerFilter.to || 'Today'}`
+        : 'All Transactions';
+      $printArea.innerHTML = `
+        <div class="excel-sheet">
+          <div class="excel-head">
+            <div>
+              <h1>STYLE MOLDED FURNITURE — ${isSup ? 'SUPPLIER' : 'PARTY'} LEDGER</h1>
+              <p>${esc(p.name)} (${esc(p.party_type)}) ${p.city ? '• ' + esc(p.city) : ''} ${p.phone ? '• ' + esc(p.phone) : ''}</p>
+            </div>
+            <div style="text-align:right">
+              <div><strong>${period}</strong></div>
+              <p>Printed: ${todayStr()}</p>
+            </div>
+          </div>
+          <table class="excel-grid">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Ref</th>
+                <th>Particulars</th>
+                <th class="text-right">Debit</th>
+                <th class="text-right">Credit</th>
+                <th class="text-right">Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="excel-nowrap">-</td>
+                <td class="excel-nowrap">OPENING</td>
+                <td>Brought Forward / Opening Balance</td>
+                <td class="text-right excel-nowrap">-</td>
+                <td class="text-right excel-nowrap">-</td>
+                <td class="text-right excel-nowrap"><strong>${fmtRs(data.brought_forward)}</strong></td>
+              </tr>
+              ${data.entries
+                .map(
+                  (e) => `<tr>
+                    <td class="excel-nowrap">${esc(e.tx_date)}</td>
+                    <td class="excel-nowrap">${esc(e.ref)}</td>
+                    <td>${esc(e.particulars || '')}${e.notes ? ' — ' + esc(e.notes) : ''}</td>
+                    <td class="text-right excel-nowrap">${e.debit > 0 ? fmtRs(e.debit) : '-'}</td>
+                    <td class="text-right excel-nowrap">${e.credit > 0 ? fmtRs(e.credit) : '-'}</td>
+                    <td class="text-right excel-nowrap"><strong>${fmtRs(e.balance)}</strong></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="3">TOTAL (${data.entries.length} entries)</td>
+                <td class="text-right excel-nowrap">${fmtRs(data.total_debit)}</td>
+                <td class="text-right excel-nowrap">${fmtRs(data.total_credit)}</td>
+                <td class="text-right excel-nowrap">${fmtRs(data.closing_balance)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+      document.body.classList.add('printing-invoice');
+      window.print();
+      setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
+    });
     document.getElementById('led-pay').addEventListener('click', () => openPaymentModal(isSup ? 'SupplierPayment' : 'Recovery', partyId));
     document.getElementById('led-bill').addEventListener('click', () => navigate('new_bill', { billType: isSup ? 'Purchase' : 'Sale', partyId }));
     document.getElementById('led-copy').addEventListener('click', async () => {
@@ -664,30 +727,29 @@
     if (!b) return;
     const netAfterReturn = Number(b.total_amount) - Number(b.returned_amount || 0);
     $printArea.innerHTML = `
-      <div class="invoice-box">
-        <div class="inv-head">
+      <div class="excel-sheet">
+        <div class="excel-head">
           <div>
             <h1>STYLE MOLDED FURNITURE</h1>
-            <div>Plastic Chairs Manufacturing &amp; Wholesale</div>
+            <p>Plastic Chairs Manufacturing &amp; Wholesale</p>
           </div>
           <div style="text-align:right">
-            <h2 style="font-size:18px">${b.bill_type === 'Sale' ? 'SALES INVOICE' : 'PURCHASE BILL'}</h2>
-            <div><strong>${esc(b.bill_no)}</strong></div>
-            <div>Date: ${esc(b.bill_date)}</div>
+            <div><strong>${b.bill_type === 'Sale' ? 'SALES INVOICE' : 'PURCHASE BILL'}: ${esc(b.bill_no)}</strong></div>
+            <p>Date: ${esc(b.bill_date)}</p>
           </div>
         </div>
-        <div class="inv-meta">
+        <div class="excel-meta">
           <div>
-            <strong>${b.bill_type === 'Sale' ? 'Bill To (Customer):' : 'Supplier:'}</strong><br />
-            ${esc(b.party_name)}<br />
-            ${esc(b.party_address || b.party_city || '')}<br />
-            ${esc(b.party_phone || '')}
+            <strong>${b.bill_type === 'Sale' ? 'Customer:' : 'Supplier:'}</strong> ${esc(b.party_name)}
+            ${b.party_city ? ' (' + esc(b.party_city) + ')' : ''}
+            ${b.party_phone ? ' • ' + esc(b.party_phone) : ''}
+            ${b.party_address ? '<br>' + esc(b.party_address) : ''}
           </div>
           <div style="text-align:right">
-            ${b.notes ? `<strong>Notes / Bilty:</strong><br />${esc(b.notes)}` : ''}
+            ${b.notes ? `<strong>Notes / Bilty:</strong> ${esc(b.notes)}` : ''}
           </div>
         </div>
-        <table class="inv-table">
+        <table class="excel-grid">
           <thead>
             <tr><th>#</th><th>SKU</th><th>Item Description</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th></tr>
           </thead>
@@ -695,21 +757,25 @@
             ${b.items
               .map(
                 (it, i) => `<tr>
-                  <td>${i + 1}</td><td>${esc(it.sku)}</td><td>${esc(it.product_name)} (${esc(it.color)})</td>
-                  <td class="text-right">${it.qty}</td><td class="text-right">${fmtRs(it.unit_price)}</td><td class="text-right">${fmtRs(it.line_total)}</td>
+                  <td class="excel-nowrap">${i + 1}</td>
+                  <td class="excel-nowrap">${esc(it.sku)}</td>
+                  <td>${esc(it.product_name)} (${esc(it.color)})</td>
+                  <td class="text-right excel-nowrap">${it.qty}</td>
+                  <td class="text-right excel-nowrap">${fmtRs(it.unit_price)}</td>
+                  <td class="text-right excel-nowrap">${fmtRs(it.line_total)}</td>
                 </tr>`
               )
               .join('')}
           </tbody>
         </table>
-        <div class="inv-totals">
+        <div class="excel-totals">
           <div><span>Subtotal:</span><span>${fmtRs(b.subtotal)}</span></div>
           <div><span>Discount:</span><span>-${fmtRs(b.discount)}</span></div>
           <div><span>Bill Total:</span><span>${fmtRs(b.total_amount)}</span></div>
-          ${b.returned_amount > 0 ? `<div style="color:#dc2626"><span>Returns:</span><span>-${fmtRs(b.returned_amount)}</span></div>` : ''}
+          ${b.returned_amount > 0 ? `<div><span>Returns:</span><span>-${fmtRs(b.returned_amount)}</span></div>` : ''}
           <div class="grand"><span>Net Payable:</span><span>${fmtRs(netAfterReturn)}</span></div>
         </div>
-        <div class="inv-sigs">
+        <div class="excel-sigs">
           <div>Receiver Signature</div>
           <div>Authorized Signature</div>
         </div>
