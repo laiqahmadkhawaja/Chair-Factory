@@ -195,7 +195,7 @@
     btn.addEventListener('click', () => navigate(btn.dataset.view));
   });
 
-  document.getElementById('btn-quick-bill').addEventListener('click', () => navigate('new_bill', { billType: 'Sale' }));
+  document.getElementById('btn-quick-bill').addEventListener('click', () => navigate('new_bill', { billType: 'JobWork' }));
   document.getElementById('btn-quick-payment').addEventListener('click', () => openPaymentModal('Recovery'));
 
   async function ensureLookups() {
@@ -272,9 +272,9 @@
           <div class="kpi-sub">Due to raw material suppliers</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Factory Chair Stock</div>
-          <div class="kpi-value">${Number(k.total_units).toLocaleString()} pcs</div>
-          <div class="kpi-sub">Est. Value ${fmtRs(k.stock_value)}</div>
+          <div class="kpi-label">This Month Production</div>
+          <div class="kpi-value">${Number(k.month_strokes || 0).toLocaleString()} strokes</div>
+          <div class="kpi-sub">Billing ${fmtRs(k.month_sales)}</div>
         </div>
       </div>
 
@@ -639,7 +639,7 @@
       setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
     });
     document.getElementById('led-pay').addEventListener('click', () => openPaymentModal(isSup ? 'SupplierPayment' : 'Recovery', partyId));
-    document.getElementById('led-bill').addEventListener('click', () => navigate('new_bill', { billType: isSup ? 'Purchase' : 'Sale', partyId }));
+    document.getElementById('led-bill').addEventListener('click', () => navigate('new_bill', { billType: isSup ? 'Purchase' : 'JobWork', partyId }));
     document.getElementById('led-copy').addEventListener('click', async () => {
       const txt = `*Style Molded Furniture - ${p.party_type} Ledger*\nParty: ${p.name}\nTotal Bills: ${fmtRs(data.total_debit)}\nTotal Paid/Returned: ${fmtRs(data.total_credit)}\n*Balance: ${fmtRs(data.closing_balance)}*`;
       try {
@@ -661,12 +661,13 @@
       <div class="toolbar">
         <div class="tabs">
           <button class="tab-btn ${state.billTab === 'All' ? 'active' : ''}" data-btab="All">All Bills</button>
+          <button class="tab-btn ${state.billTab === 'JobWork' ? 'active' : ''}" data-btab="JobWork">Molding (Job-Work)</button>
           <button class="tab-btn ${state.billTab === 'Sale' ? 'active' : ''}" data-btab="Sale">Sales Bills</button>
           <button class="tab-btn ${state.billTab === 'Purchase' ? 'active' : ''}" data-btab="Purchase">Purchase Bills</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-outline" id="btn-new-purchase">+ Purchase Bill</button>
-          <button class="btn btn-primary" id="btn-new-sale">+ Sale Bill</button>
+          <button class="btn btn-primary" id="btn-new-sale">+ Molding / Job-Work Bill</button>
         </div>
       </div>
 
@@ -707,7 +708,7 @@
         renderBills();
       })
     );
-    document.getElementById('btn-new-sale').addEventListener('click', () => navigate('new_bill', { billType: 'Sale' }));
+    document.getElementById('btn-new-sale').addEventListener('click', () => navigate('new_bill', { billType: 'JobWork' }));
     document.getElementById('btn-new-purchase').addEventListener('click', () => navigate('new_bill', { billType: 'Purchase' }));
 
     $content.querySelectorAll('[data-print-bill]').forEach((btn) =>
@@ -738,13 +739,13 @@
             <p>Plastic Chairs Manufacturing &amp; Wholesale</p>
           </div>
           <div style="text-align:right">
-            <div><strong>${b.bill_type === 'Sale' ? 'SALES INVOICE' : 'PURCHASE BILL'}: ${esc(b.bill_no)}</strong></div>
+            <div><strong>${b.bill_type === 'JobWork' ? 'MOLDING / JOB-WORK BILL' : (b.bill_type === 'Sale' ? 'SALES INVOICE' : 'PURCHASE BILL')}: ${esc(b.bill_no)}</strong></div>
             <p>Date: ${esc(b.bill_date)}</p>
           </div>
         </div>
         <div class="excel-meta">
           <div>
-            <strong>${b.bill_type === 'Sale' ? 'Customer:' : 'Supplier:'}</strong> ${esc(b.party_name)}
+            <strong>${b.bill_type === 'Purchase' ? 'Supplier:' : 'Party / Client:'}</strong> ${esc(b.party_name)}
             ${b.party_city ? ' (' + esc(b.party_city) + ')' : ''}
             ${b.party_phone ? ' • ' + esc(b.party_phone) : ''}
             ${b.party_address ? '<br>' + esc(b.party_address) : ''}
@@ -755,7 +756,7 @@
         </div>
         <table class="excel-grid">
           <thead>
-            <tr><th>#</th><th>SKU</th><th>Item Description</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th></tr>
+            <tr><th>#</th><th>SKU</th><th>Chair Model / Item</th><th class="text-right">${b.bill_type === 'JobWork' ? 'Strokes / Pcs' : 'Qty'}</th><th class="text-right">${b.bill_type === 'JobWork' ? 'Per-Stroke Rate' : 'Rate'}</th><th class="text-right">Amount</th></tr>
           </thead>
           <tbody>
             ${b.items
@@ -846,19 +847,19 @@
     $content.innerHTML = `
       <div class="toolbar">
         <div class="tabs">
-          <button class="tab-btn ${state.prodTab === 'products' ? 'active' : ''}" data-pt="products">Products (${state.products.length})</button>
+          <button class="tab-btn ${state.prodTab === 'products' ? 'active' : ''}" data-pt="products">Chair Models (${state.products.length})</button>
           <button class="tab-btn ${state.prodTab === 'categories' ? 'active' : ''}" data-pt="categories">Categories (${state.categories.length})</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-outline" id="btn-add-cat">+ Add Category</button>
-          <button class="btn btn-primary" id="btn-add-prod">+ Add Product</button>
+          <button class="btn btn-primary" id="btn-add-prod">+ Add Chair Model</button>
         </div>
       </div>
 
       ${
         state.prodTab === 'products'
           ? `<div class="card"><div class="table-wrap"><table class="dt-table">
-              <thead><tr><th>SKU</th><th>Product Name</th><th>Category</th><th>Color</th><th class="text-right">Cost</th><th class="text-right">Sale Rate</th><th class="text-right">Stock</th><th class="text-right">Actions</th></tr></thead>
+              <thead><tr><th>SKU</th><th>Chair Model</th><th>Category</th><th>Color</th><th class="text-right">Per-Stroke Rate</th><th class="text-right">Sale Rate</th><th>Mode</th><th class="text-right">Actions</th></tr></thead>
               <tbody>
                 ${state.products
                   .map(
@@ -867,11 +868,11 @@
                       <td>${esc(p.name)}</td>
                       <td><span class="badge badge-slate">${esc(p.category_name)}</span></td>
                       <td>${esc(p.color)}</td>
-                      <td class="text-right">${fmtRs(p.purchase_price)}</td>
-                      <td class="text-right"><strong>${fmtRs(p.unit_price)}</strong></td>
-                      <td class="text-right"><span class="badge ${p.stock_qty <= p.min_stock ? 'badge-red' : 'badge-teal'}">${p.stock_qty} pcs</span></td>
+                      <td class="text-right"><strong style="color:var(--primary)">${fmtRs(p.molding_rate || 0)}</strong></td>
+                      <td class="text-right">${fmtRs(p.unit_price)}</td>
+                      <td>${Number(p.track_stock) ? `<span class="badge ${p.stock_qty <= p.min_stock ? 'badge-red' : 'badge-teal'}">${p.stock_qty} pcs</span>` : '<span class="badge badge-slate">Job-Work (No Stock)</span>'}</td>
                       <td class="text-right" style="white-space:nowrap">
-                        <button class="btn btn-outline btn-sm" data-stk="${p.id}">+ Stock</button>
+                        ${Number(p.track_stock) ? `<button class="btn btn-outline btn-sm" data-stk="${p.id}">+ Stock</button>` : ''}
                         <button class="btn btn-outline btn-sm" data-edit-pr="${p.id}">Edit</button>
                       </td>
                     </tr>`
@@ -1288,8 +1289,10 @@
 
   async function renderNewBill(opts = {}) {
     await ensureLookups();
-    let billType = opts.billType === 'Purchase' ? 'Purchase' : 'Sale';
+    let billType = ['JobWork', 'Sale', 'Purchase'].includes(opts.billType) ? opts.billType : 'JobWork';
     let selectedPartyId = opts.partyId || null;
+
+    const getRate = (pr) => (billType === 'JobWork' ? Number(pr.molding_rate || pr.unit_price || 0) : (billType === 'Purchase' ? Number(pr.purchase_price || 0) : Number(pr.unit_price || 0)));
 
     const renderForm = () => {
       const targetType = billType === 'Purchase' ? 'Supplier' : 'Customer';
@@ -1301,6 +1304,7 @@
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
             <button class="btn btn-outline btn-sm" id="nb-back">← Back to Bills</button>
             <div class="tabs">
+              <button class="tab-btn ${billType === 'JobWork' ? 'active' : ''}" data-nbtype="JobWork">Molding / Per-Stroke</button>
               <button class="tab-btn ${billType === 'Sale' ? 'active' : ''}" data-nbtype="Sale">Sales Bill</button>
               <button class="tab-btn ${billType === 'Purchase' ? 'active' : ''}" data-nbtype="Purchase">Purchase Bill</button>
             </div>
@@ -1318,13 +1322,13 @@
         <span>Empty Item + <code>Enter</code> → Discount</span>
         <span><code>F9</code> / <code>Ctrl+Enter</code> Save</span>
         <span><code>F10</code> Save &amp; Print</span>
-        <span><code>Alt+T</code> Sale/Purchase</span>
+        <span><code>Alt+T</code> Switch Mode</span>
       </div>
 
       <form id="nb-form" class="bill-builder-grid">
           <div>
             <div class="card">
-              <div class="card-header"><span class="card-title">1. Select ${targetType} (Searchable)</span></div>
+              <div class="card-header"><span class="card-title">1. Select ${billType === 'Purchase' ? 'Supplier' : 'Party / Client'} (Searchable)</span></div>
               <div class="card-body">
                 <div id="nb-party-ss"></div>
                 <div id="nb-party-info" class="party-meta" style="margin-top:8px">
@@ -1335,7 +1339,7 @@
 
             <div class="card">
               <div class="card-header">
-                <span class="card-title">2. Bill Items (Searchable Products)</span>
+                <span class="card-title">2. ${billType === 'JobWork' ? 'Molding / Chair Models (Per-Stroke)' : 'Bill Items'}</span>
                 <button type="button" class="btn btn-outline btn-sm" id="nb-add-row">+ Empty Row</button>
               </div>
               <div class="card-body" style="padding-bottom:8px">
@@ -1346,10 +1350,10 @@
                   <table class="plain-table">
                     <thead>
                       <tr>
-                        <th style="min-width:230px">Product (Search SKU / Name)</th>
-                        <th class="text-right">Stock</th>
-                        <th class="text-right" style="width:95px">Qty</th>
-                        <th class="text-right" style="width:120px">Rate (Rs.)</th>
+                        <th style="min-width:230px">Chair Model / Mold (Search SKU / Name)</th>
+                        <th class="text-right">${billType === 'JobWork' ? 'Color' : 'Stock'}</th>
+                        <th class="text-right" style="width:95px">${billType === 'JobWork' ? 'Strokes / Pcs' : 'Qty'}</th>
+                        <th class="text-right" style="width:125px">${billType === 'JobWork' ? 'Per-Stroke (Rs.)' : 'Rate (Rs.)'}</th>
                         <th class="text-right">Total</th>
                         <th style="width:40px"></th>
                       </tr>
@@ -1427,12 +1431,12 @@
         document.getElementById('nb-net').textContent = fmtRs(Math.max(0, sub - disc));
       };
 
-      const addRow = (prod = null, qtyVal = 10, focusQty = false) => {
+      const addRow = (prod = null, qtyVal = 100, focusQty = false) => {
         const tr = document.createElement('tr');
-        const rate = prod ? (billType === 'Purchase' ? prod.purchase_price : prod.unit_price) : 0;
+        const rate = prod ? getRate(prod) : 0;
         tr.innerHTML = `
           <td><div class="nb-row-prod"></div></td>
-          <td class="text-right nb-stk">${prod ? prod.stock_qty + ' pcs' : '-'}</td>
+          <td class="text-right nb-stk">${prod ? (billType === 'JobWork' ? esc(prod.color) : prod.stock_qty + ' pcs') : '-'}</td>
           <td><input type="number" class="input nb-qty text-right" min="1" value="${qtyVal}" required /></td>
           <td><input type="number" class="input nb-price text-right" min="0" value="${rate}" required /></td>
           <td class="text-right"><strong class="nb-lt">${fmtRs(qtyVal * rate)}</strong></td>
@@ -1441,15 +1445,15 @@
         const $qty = tr.querySelector('.nb-qty');
         const $price = tr.querySelector('.nb-price');
         const prodSS = createSearchSelect(tr.querySelector('.nb-row-prod'), {
-          placeholder: 'Search SKU or product...',
+          placeholder: 'Search SKU or chair model...',
           items: state.products,
           getLabel: (pr) => `${pr.sku} — ${pr.name}`,
-          getSub: (pr) => `Stk: ${pr.stock_qty} | ${fmtRs(billType === 'Purchase' ? pr.purchase_price : pr.unit_price)}`,
+          getSub: (pr) => `${billType === 'JobWork' ? 'Per-Stroke' : 'Rate'}: ${fmtRs(getRate(pr))}`,
           value: prod ? prod.id : null,
           onSelect: (pr) => {
             if (pr) {
-              tr.querySelector('.nb-stk').textContent = pr.stock_qty + ' pcs';
-              $price.value = billType === 'Purchase' ? pr.purchase_price : pr.unit_price;
+              tr.querySelector('.nb-stk').textContent = billType === 'JobWork' ? pr.color : pr.stock_qty + ' pcs';
+              $price.value = getRate(pr);
               recalc();
               $qty.focus();
               $qty.select();
@@ -1481,10 +1485,10 @@
 
       // Quick-add searchable product bar
       const quickSS = createSearchSelect(document.getElementById('nb-quick-prod-ss'), {
-        placeholder: '⚡ Quick Add Product: type SKU or chair name (or press Enter when empty → Discount)...',
+        placeholder: '⚡ Quick Add Chair Model: type SKU or name (or press Enter when empty → Discount)...',
         items: state.products,
         getLabel: (pr) => `${pr.sku} — ${pr.name} (${pr.color})`,
-        getSub: (pr) => `Stk: ${pr.stock_qty} | ${fmtRs(billType === 'Purchase' ? pr.purchase_price : pr.unit_price)}`,
+        getSub: (pr) => `${billType === 'JobWork' ? 'Per-Stroke' : 'Rate'}: ${fmtRs(getRate(pr))}`,
         onSelect: (pr) => {
           if (!pr) return;
           const first = $tbody.querySelector('tr');
@@ -1492,7 +1496,7 @@
             first.remove();
           }
           quickSS.clear();
-          addRow(pr, 10, true);
+          addRow(pr, 100, true);
         },
         onEmptyEnter: () => {
           const disc = document.getElementById('nb-discount');
@@ -1537,7 +1541,8 @@
           submitBill(true);
         } else if (e.altKey && e.key.toLowerCase() === 't') {
           e.preventDefault();
-          billType = billType === 'Sale' ? 'Purchase' : 'Sale';
+          const order = ['JobWork', 'Sale', 'Purchase'];
+          billType = order[(order.indexOf(billType) + 1) % order.length];
           selectedPartyId = null;
           renderForm();
         } else if (e.altKey && e.key.toLowerCase() === 'p') {
@@ -1699,17 +1704,17 @@
   async function openProductModal(pr = null) {
     await ensureLookups();
     openModal(
-      pr ? 'Edit Product' : 'Add Product',
+      pr ? 'Edit Chair Model' : 'Add Chair Model',
       `<form id="pr-form" class="form-grid">
         <div class="form-group"><label>SKU *</label><input class="input" name="sku" required value="${esc(pr?.sku || '')}" /></div>
-        <div class="form-group"><label>Product Name *</label><input class="input" name="name" required value="${esc(pr?.name || '')}" /></div>
+        <div class="form-group"><label>Chair Model Name *</label><input class="input" name="name" required value="${esc(pr?.name || '')}" /></div>
         <div class="form-group"><label>Category *</label><select name="category_id" required>${state.categories.map((c) => `<option value="${c.id}" ${pr?.category_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
         <div class="form-group"><label>Color</label><input class="input" name="color" value="${esc(pr?.color || 'Assorted')}" /></div>
-        <div class="form-group"><label>Cost / Purchase Rate</label><input class="input" type="number" name="purchase_price" value="${pr ? pr.purchase_price : 900}" /></div>
-        <div class="form-group"><label>Sale Rate</label><input class="input" type="number" name="unit_price" value="${pr ? pr.unit_price : 1200}" /></div>
-        <div class="form-group"><label>Stock Qty</label><input class="input" type="number" name="stock_qty" value="${pr ? pr.stock_qty : 0}" /></div>
-        <div class="form-group"><label>Min Alert Qty</label><input class="input" type="number" name="min_stock" value="${pr ? pr.min_stock : 25}" /></div>
-        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Product</button></div>
+        <div class="form-group"><label>Per-Stroke Molding Rate (Rs.) *</label><input class="input" type="number" name="molding_rate" value="${pr ? pr.molding_rate : 250}" required /></div>
+        <div class="form-group"><label>Sale Rate (if sold directly)</label><input class="input" type="number" name="unit_price" value="${pr ? pr.unit_price : 1200}" /></div>
+        <div class="form-group"><label>Track Stock?</label><select name="track_stock"><option value="0" ${!pr || !Number(pr.track_stock) ? 'selected' : ''}>No (Job-Work / Molding Only)</option><option value="1" ${pr && Number(pr.track_stock) ? 'selected' : ''}>Yes (Track Finished Stock)</option></select></div>
+        <div class="form-group"><label>Stock Qty (if tracked)</label><input class="input" type="number" name="stock_qty" value="${pr ? pr.stock_qty : 0}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Chair Model</button></div>
       </form>`
     );
     document.getElementById('pr-form').addEventListener('submit', async (e) => {
@@ -1841,7 +1846,7 @@
   document.addEventListener('keydown', (e) => {
     if (state.user && e.altKey && e.key.toLowerCase() === 'n') {
       e.preventDefault();
-      navigate('new_bill', { billType: 'Sale' });
+      navigate('new_bill', { billType: 'JobWork' });
     }
   });
 

@@ -104,8 +104,8 @@ try {
             $totalReceivable = 0.0;
             foreach ($custParties as $cp) {
                 $pid = (int)$cp['id'];
-                $b = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND bill_type='Sale'")->fetchColumn();
-                $r = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.bill_type='Sale'")->fetchColumn();
+                $b = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND bill_type IN ('Sale','JobWork')")->fetchColumn();
+                $r = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.bill_type IN ('Sale','JobWork')")->fetchColumn();
                 $p = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND payment_type='Recovery'")->fetchColumn();
                 $totalReceivable += (float)$cp['opening_balance'] + $b - $r - $p;
             }
@@ -120,9 +120,13 @@ try {
                 $totalPayable += (float)$sp['opening_balance'] + $b - $r - $p;
             }
 
-            $stmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE bill_type='Sale' AND bill_date >= ?");
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE bill_type IN ('Sale','JobWork') AND bill_date >= ?");
             $stmt->execute([$monthStart]);
             $monthSales = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(bi.qty),0) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE b.bill_type IN ('Sale','JobWork') AND b.bill_date >= ?");
+            $stmt->execute([$monthStart]);
+            $monthStrokes = (int)$stmt->fetchColumn();
 
             $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_type='Recovery' AND payment_date >= ?");
             $stmt->execute([$monthStart]);
@@ -146,7 +150,7 @@ try {
             for ($i = 5; $i >= 0; $i--) {
                 $m = date('Y-m', strtotime("-$i months"));
                 $label = date('M', strtotime("-$i months"));
-                $sStmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE bill_type='Sale' AND bill_date LIKE ?");
+                $sStmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE bill_type IN ('Sale','JobWork') AND bill_date LIKE ?");
                 $sStmt->execute([$m . '%']);
                 $rStmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_type='Recovery' AND payment_date LIKE ?");
                 $rStmt->execute([$m . '%']);
@@ -160,6 +164,7 @@ try {
                     'total_receivable' => $totalReceivable,
                     'total_payable' => $totalPayable,
                     'month_sales' => $monthSales,
+                    'month_strokes' => $monthStrokes,
                     'month_recoveries' => $monthRecoveries,
                     'month_expenses' => $monthExpenses,
                     'total_units' => $totalUnits,
@@ -282,17 +287,19 @@ try {
             $catId = (int)($in['category_id'] ?? 0);
             if ($sku === '' || $name === '' || $catId <= 0) json_response(['error' => 'SKU, Name, and Category are required'], 422);
             $color = trim((string)($in['color'] ?? 'Assorted'));
+            $moldingRate = (float)($in['molding_rate'] ?? 0);
             $purPrice = (float)($in['purchase_price'] ?? 0);
             $unitPrice = (float)($in['unit_price'] ?? 0);
             $stock = (int)($in['stock_qty'] ?? 0);
             $minStock = (int)($in['min_stock'] ?? 25);
+            $trackStock = !empty($in['track_stock']) ? 1 : 0;
 
             if ($id) {
-                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, purchase_price=?, unit_price=?, stock_qty=?, min_stock=? WHERE id=?")
-                    ->execute([$sku, $name, $catId, $color, $purPrice, $unitPrice, $stock, $minStock, $id]);
+                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, molding_rate=?, purchase_price=?, unit_price=?, stock_qty=?, min_stock=?, track_stock=? WHERE id=?")
+                    ->execute([$sku, $name, $catId, $color, $moldingRate, $purPrice, $unitPrice, $stock, $minStock, $trackStock, $id]);
             } else {
-                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, purchase_price, unit_price, stock_qty, min_stock) VALUES (?,?,?,?,?,?,?,?)")
-                    ->execute([$sku, $name, $catId, $color, $purPrice, $unitPrice, $stock, $minStock]);
+                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, molding_rate, purchase_price, unit_price, stock_qty, min_stock, track_stock) VALUES (?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$sku, $name, $catId, $color, $moldingRate, $purPrice, $unitPrice, $stock, $minStock, $trackStock]);
             }
             json_response(['ok' => true]);
         }
@@ -324,11 +331,11 @@ try {
 
             foreach ($parties as &$pt) {
                 $pid = (int)$pt['id'];
-                $billType = $pt['party_type'] === 'Supplier' ? 'Purchase' : 'Sale';
+                $billFilter = $pt['party_type'] === 'Supplier' ? "bill_type='Purchase'" : "bill_type IN ('Sale','JobWork')";
                 $payType = $pt['party_type'] === 'Supplier' ? 'SupplierPayment' : 'Recovery';
 
-                $totalBills = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND bill_type='$billType'")->fetchColumn();
-                $totalReturns = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.bill_type='$billType'")->fetchColumn();
+                $totalBills = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND $billFilter")->fetchColumn();
+                $totalReturns = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.$billFilter")->fetchColumn();
                 $totalPayments = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND payment_type='$payType'")->fetchColumn();
 
                 $pt['total_bills'] = $totalBills;
@@ -373,22 +380,23 @@ try {
 
             $from = trim((string)($_GET['from'] ?? ''));
             $to = trim((string)($_GET['to'] ?? ''));
-            $billType = $party['party_type'] === 'Supplier' ? 'Purchase' : 'Sale';
-            $payType = $party['party_type'] === 'Supplier' ? 'SupplierPayment' : 'Recovery';
+            $isSup = $party['party_type'] === 'Supplier';
+            $billCond = $isSup ? "bill_type='Purchase'" : "bill_type IN ('Sale','JobWork')";
+            $payType = $isSup ? 'SupplierPayment' : 'Recovery';
 
             $bf = (float)$party['opening_balance'];
             if ($from !== '') {
-                $s1 = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=? AND bill_type=? AND bill_date < ?");
-                $s1->execute([$partyId, $billType, $from]);
-                $s2 = $pdo->prepare("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=? AND b.bill_type=? AND br.return_date < ?");
-                $s2->execute([$partyId, $billType, $from]);
+                $s1 = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=? AND $billCond AND bill_date < ?");
+                $s1->execute([$partyId, $from]);
+                $s2 = $pdo->prepare("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=? AND b.$billCond AND br.return_date < ?");
+                $s2->execute([$partyId, $from]);
                 $s3 = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=? AND payment_type=? AND payment_date < ?");
                 $s3->execute([$partyId, $payType, $from]);
                 $bf += (float)$s1->fetchColumn() - (float)$s2->fetchColumn() - (float)$s3->fetchColumn();
             }
 
-            $wDateB = ''; $pB = [$partyId, $billType];
-            $wDateR = ''; $pR = [$partyId, $billType];
+            $wDateB = ''; $pB = [$partyId];
+            $wDateR = ''; $pR = [$partyId];
             $wDateP = ''; $pP = [$partyId, $payType];
             if ($from !== '') {
                 $wDateB .= ' AND b.bill_date >= ?'; $pB[] = $from;
@@ -415,7 +423,7 @@ try {
                 SELECT b.id, b.bill_date AS tx_date, 'bill' AS type, b.bill_no AS ref,
                        b.total_amount AS debit, 0.0 AS credit, b.notes,
                        (SELECT $itemsExpr FROM bill_items bi JOIN products pr ON pr.id=bi.product_id WHERE bi.bill_id=b.id) AS particulars
-                FROM bills b WHERE b.party_id=? AND b.bill_type=? $wDateB
+                FROM bills b WHERE b.party_id=? AND b.$billCond $wDateB
             ");
             $bStmt->execute($pB);
 
@@ -424,7 +432,7 @@ try {
                        0.0 AS debit, br.total_amount AS credit, br.notes,
                        $retPartExpr AS particulars
                 FROM bill_returns br JOIN bills b ON b.id=br.bill_id
-                WHERE b.party_id=? AND b.bill_type=? $wDateR
+                WHERE b.party_id=? AND b.$billCond $wDateR
             ");
             $rStmt->execute($pR);
 
@@ -467,7 +475,7 @@ try {
         /* ---------------- BILLS (SALE & PURCHASE) & RETURNS ---------------- */
         case 'bills': {
             $type = $_GET['type'] ?? '';
-            $where = ($type === 'Sale' || $type === 'Purchase') ? "WHERE b.bill_type = '$type'" : '';
+            $where = in_array($type, ['JobWork', 'Sale', 'Purchase'], true) ? "WHERE b.bill_type = '$type'" : '';
             $bills = $pdo->query("
                 SELECT b.*, p.name AS party_name, p.city AS party_city, p.phone AS party_phone, p.address AS party_address, p.party_type,
                        COALESCE((SELECT SUM(br.total_amount) FROM bill_returns br WHERE br.bill_id = b.id), 0) AS returned_amount
@@ -493,7 +501,7 @@ try {
             require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
             if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
             $in = get_json_input();
-            $billType = ($in['bill_type'] ?? 'Sale') === 'Purchase' ? 'Purchase' : 'Sale';
+            $billType = in_array($in['bill_type'] ?? '', ['JobWork', 'Sale', 'Purchase'], true) ? $in['bill_type'] : 'JobWork';
             $partyId = (int)($in['party_id'] ?? 0);
             $billDate = trim((string)($in['bill_date'] ?? date('Y-m-d')));
             $discount = max(0.0, (float)($in['discount'] ?? 0));
@@ -523,7 +531,7 @@ try {
                     $clean[] = [$pid, $qty, $price, $lt];
                 }
                 $total = max(0.0, $subtotal - $discount);
-                $prefix = $billType === 'Purchase' ? 'PUR-' : 'INV-';
+                $prefix = $billType === 'Purchase' ? 'PUR-' : ($billType === 'JobWork' ? 'JOB-' : 'INV-');
                 $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id),0)+1001 FROM bills")->fetchColumn();
                 $billNo = $prefix . $nextNum;
 
@@ -534,11 +542,13 @@ try {
                 $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, unit_price, line_total) VALUES (?,?,?,?,?)");
                 $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
                 $updStock = $billType === 'Sale'
-                    ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=?")
-                    : $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=?");
+                    ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
+                    : ($billType === 'Purchase'
+                        ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
+                        : null);
                 foreach ($clean as $c) {
                     $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3]]);
-                    $updStock->execute([$c[1], $c[0]]);
+                    if ($updStock) $updStock->execute([$c[1], $c[0]]);
                 }
 
                 if ($paidNow > 0 && $accountId > 0) {
@@ -567,9 +577,13 @@ try {
                 $items = $pdo->query("SELECT product_id, qty FROM bill_items WHERE bill_id=$id")->fetchAll();
                 $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
                 $adj = $bill['bill_type'] === 'Sale'
-                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=?")
-                    : $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=?");
-                foreach ($items as $it) $adj->execute([$it['qty'], $it['product_id']]);
+                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
+                    : ($bill['bill_type'] === 'Purchase'
+                        ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
+                        : null);
+                if ($adj) {
+                    foreach ($items as $it) $adj->execute([$it['qty'], $it['product_id']]);
+                }
                 $pdo->prepare("DELETE FROM bills WHERE id=?")->execute([$id]);
                 $pdo->commit();
                 json_response(['ok' => true]);
@@ -618,11 +632,13 @@ try {
                 $insRI = $pdo->prepare("INSERT INTO bill_return_items (return_id, product_id, qty, unit_price, line_total) VALUES (?,?,?,?,?)");
                 $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
                 $adjStock = $bill['bill_type'] === 'Sale'
-                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=?")
-                    : $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=?");
+                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
+                    : ($bill['bill_type'] === 'Purchase'
+                        ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
+                        : null);
                 foreach ($clean as $c) {
                     $insRI->execute([$retId, $c[0], $c[1], $c[2], $c[3]]);
-                    $adjStock->execute([$c[1], $c[0]]);
+                    if ($adjStock) $adjStock->execute([$c[1], $c[0]]);
                 }
 
                 $pdo->commit();
