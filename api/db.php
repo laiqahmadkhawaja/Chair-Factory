@@ -20,35 +20,66 @@ function get_db(?string &$activeDriver = null): PDO {
 
     $cfg = require __DIR__ . '/config.php';
     $mode = $cfg['driver'] ?? 'auto';
+    $available = PDO::getAvailableDrivers();
+    $mysqlErr = null;
 
     if ($mode === 'mysql' || $mode === 'auto') {
-        try {
-            $m = $cfg['mysql'];
-            $dsnBase = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $m['host'], $m['port']);
-            $tmp = new PDO($dsnBase, $m['username'], $m['password'], [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_TIMEOUT => 2,
-            ]);
-            $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', $m['dbname']);
-            $tmp->exec("CREATE DATABASE IF NOT EXISTS `{$dbName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-            $tmp = null;
-
-            $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $m['host'], $m['port'], $dbName);
-            $pdo = new PDO($dsn, $m['username'], $m['password'], [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]);
-            $driver = 'mysql';
-            $activeDriver = $driver;
-            run_migrations($pdo, $driver);
-            return $pdo;
-        } catch (Throwable $e) {
+        if (!in_array('mysql', $available, true)) {
+            $mysqlErr = 'PHP pdo_mysql extension is not enabled on this server.';
             if ($mode === 'mysql') {
-                throw $e;
+                throw new RuntimeException($mysqlErr);
             }
-            // Fallback to SQLite in 'auto' mode
-            $pdo = null;
+        } else {
+            try {
+                $m = $cfg['mysql'];
+                $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', $m['dbname']);
+                $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $m['host'], $m['port'], $dbName);
+                try {
+                    $pdo = new PDO($dsn, $m['username'], $m['password'], [
+                        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                        PDO::ATTR_TIMEOUT => 3,
+                    ]);
+                } catch (PDOException $connEx) {
+                    // If database doesn't exist (1049), try creating it (works on local/VPS)
+                    if (strpos($connEx->getMessage(), '1049') !== false || strpos($connEx->getMessage(), 'Unknown database') !== false) {
+                        $dsnBase = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $m['host'], $m['port']);
+                        $tmp = new PDO($dsnBase, $m['username'], $m['password'], [
+                            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                            PDO::ATTR_TIMEOUT => 3,
+                        ]);
+                        $tmp->exec("CREATE DATABASE IF NOT EXISTS `{$dbName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                        $tmp = null;
+                        $pdo = new PDO($dsn, $m['username'], $m['password'], [
+                            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                            PDO::ATTR_TIMEOUT => 3,
+                        ]);
+                    } else {
+                        throw $connEx;
+                    }
+                }
+                $driver = 'mysql';
+                $activeDriver = $driver;
+                run_migrations($pdo, $driver);
+                return $pdo;
+            } catch (Throwable $e) {
+                $mysqlErr = $e->getMessage();
+                if ($mode === 'mysql') {
+                    throw $e;
+                }
+                // Fallback to SQLite in 'auto' mode
+                $pdo = null;
+            }
         }
+    }
+
+    if (!in_array('sqlite', $available, true)) {
+        $msg = 'No supported PDO driver (pdo_sqlite is not enabled).';
+        if ($mysqlErr) {
+            $msg = 'MySQL Error: ' . $mysqlErr . ' | Fallback failed: pdo_sqlite is not enabled on this server. Set live DB credentials in api/config.local.php.';
+        }
+        throw new RuntimeException($msg);
     }
 
     $dbPath = $cfg['sqlite']['path'];

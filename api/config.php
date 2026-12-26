@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-return [
+$config = [
     // 'auto' = use MySQL if available, otherwise fallback to SQLite
     // 'mysql' = force MySQL/MariaDB
     // 'sqlite' = force SQLite
@@ -17,3 +17,13 @@ return [
         'path' => dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'chair.db',
     ],
 ];
+
+$localConfigPath = __DIR__ . '/config.local.php';
+if (file_exists($localConfigPath)) {
+    $local = require $localConfigPath;
+    if (is_array($local)) {
+        $config = array_replace_recursive($config, $local);
+    }
+}
+
+return $config;
