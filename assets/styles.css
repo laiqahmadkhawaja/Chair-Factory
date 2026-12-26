@@ -355,17 +355,21 @@ table th { background: var(--surface-alt); color: var(--muted); font-weight: 600
 /* Searchable Select Dropdown */
 .ss-wrap { position: relative; width: 100%; }
 .ss-dropdown {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  position: fixed;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
-  max-height: 240px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.22);
+  max-height: 300px;
   overflow-y: auto;
-  z-index: 45;
+  z-index: 9999;
+}
+.bill-items-card {
+  overflow: visible !important;
+  min-height: calc(100vh - 340px);
+}
+.bill-items-card .table-wrap {
+  overflow: visible;
 }
 .ss-opt {
   padding: 9px 12px;

@@ -1241,19 +1241,37 @@
       });
     };
 
+    const positionDropdown = () => {
+      const rect = $inp.getBoundingClientRect();
+      $dd.style.left = rect.left + 'px';
+      $dd.style.width = rect.width + 'px';
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      if (spaceBelow < 180 && rect.top > spaceBelow) {
+        $dd.style.top = 'auto';
+        $dd.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+        $dd.style.maxHeight = Math.min(300, rect.top - 16) + 'px';
+      } else {
+        $dd.style.bottom = 'auto';
+        $dd.style.top = (rect.bottom + 4) + 'px';
+        $dd.style.maxHeight = Math.min(300, Math.max(180, spaceBelow)) + 'px';
+      }
+    };
+
     $inp.addEventListener('focus', () => {
       renderList($inp.value === (selected ? getLabel(selected) : '') ? '' : $inp.value);
       $dd.classList.remove('hidden');
+      positionDropdown();
     });
     $inp.addEventListener('input', () => {
       renderList($inp.value);
       $dd.classList.remove('hidden');
+      positionDropdown();
     });
     $inp.addEventListener('keydown', (e) => {
       const isOpen = !$dd.classList.contains('hidden');
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        if (!isOpen) { renderList(''); $dd.classList.remove('hidden'); }
+        if (!isOpen) { renderList(''); $dd.classList.remove('hidden'); positionDropdown(); }
         else if (currentMatches.length) { activeIdx = (activeIdx + 1) % currentMatches.length; highlight(); }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
@@ -1337,7 +1355,7 @@
               </div>
             </div>
 
-            <div class="card">
+            <div class="card bill-items-card">
               <div class="card-header">
                 <span class="card-title">2. ${billType === 'JobWork' ? 'Molding / Chair Models (Per-Stroke)' : 'Bill Items'}</span>
                 <button type="button" class="btn btn-outline btn-sm" id="nb-add-row">+ Empty Row</button>
