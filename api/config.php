@@ -1,0 +1,19 @@
+<?php
+declare(strict_types=1);
+
+return [
+    // 'auto' = use MySQL if available, otherwise fallback to SQLite
+    // 'mysql' = force MySQL/MariaDB
+    // 'sqlite' = force SQLite
+    'driver' => getenv('CHAIR_DB_DRIVER') ?: 'auto',
+    'mysql' => [
+        'host' => getenv('CHAIR_MYSQL_HOST') ?: '127.0.0.1',
+        'port' => (int)(getenv('CHAIR_MYSQL_PORT') ?: 3306),
+        'dbname' => getenv('CHAIR_MYSQL_DB') ?: 'chair_erp',
+        'username' => getenv('CHAIR_MYSQL_USER') ?: 'root',
+        'password' => getenv('CHAIR_MYSQL_PASS') ?: '',
+    ],
+    'sqlite' => [
+        'path' => dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'chair.db',
+    ],
+];

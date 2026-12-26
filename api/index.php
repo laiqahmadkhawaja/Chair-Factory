@@ -1,0 +1,853 @@
+<?php
+declare(strict_types=1);
+
+session_start();
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store, no-cache, must-revalidate');
+
+require_once __DIR__ . '/db.php';
+
+function json_response(array $data, int $status = 200): void {
+    http_response_code($status);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+function get_json_input(): array {
+    $raw = file_get_contents('php://input');
+    if (!$raw) return $_POST;
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : [];
+}
+
+function current_user(): ?array {
+    return $_SESSION['user'] ?? null;
+}
+
+function require_auth(): array {
+    $u = current_user();
+    if (!$u) json_response(['error' => 'Unauthorized. Please login.', 'auth_required' => true], 401);
+    return $u;
+}
+
+function require_role(array $allowed): array {
+    $u = require_auth();
+    if (!in_array($u['role'], $allowed, true)) {
+        json_response(['error' => 'Access denied for role: ' . $u['role']], 403);
+    }
+    return $u;
+}
+
+function compute_account_balance(PDO $pdo, int $accountId, float $opening): float {
+    $inPay = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE account_id=$accountId AND payment_type='Recovery'")->fetchColumn();
+    $outPay = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE account_id=$accountId AND payment_type='SupplierPayment'")->fetchColumn();
+    $outExp = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE account_id=$accountId")->fetchColumn();
+    $outStaff = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM staff_transactions WHERE account_id=$accountId AND tx_type IN ('SalaryPaid','Advance')")->fetchColumn();
+    $inTr = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM account_transfers WHERE to_account_id=$accountId")->fetchColumn();
+    $outTr = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM account_transfers WHERE from_account_id=$accountId")->fetchColumn();
+    return $opening + $inPay + $inTr - $outPay - $outExp - $outStaff - $outTr;
+}
+
+try {
+    $driver = null;
+    $pdo = get_db($driver);
+    $action = $_GET['action'] ?? 'me';
+    $method = $_SERVER['REQUEST_METHOD'];
+
+    // Public auth endpoints
+    if ($action === 'login') {
+        if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+        $in = get_json_input();
+        $username = trim((string)($in['username'] ?? ''));
+        $password = (string)($in['password'] ?? '');
+        $stmt = $pdo->prepare("SELECT * FROM users WHERE username = ? AND is_active = 1");
+        $stmt->execute([$username]);
+        $user = $stmt->fetch();
+        if (!$user || !password_verify($password, $user['password_hash'])) {
+            json_response(['error' => 'Invalid username or password'], 401);
+        }
+        $_SESSION['user'] = [
+            'id' => (int)$user['id'],
+            'username' => $user['username'],
+            'full_name' => $user['full_name'],
+            'role' => $user['role'],
+        ];
+        json_response(['user' => $_SESSION['user']]);
+    }
+
+    if ($action === 'logout') {
+        session_destroy();
+        json_response(['ok' => true]);
+    }
+
+    if ($action === 'me') {
+        json_response(['user' => current_user(), 'db_driver' => $driver]);
+    }
+
+    // All other endpoints require authentication
+    $user = require_auth();
+
+    switch ($action) {
+        /* ---------------- DASHBOARD ---------------- */
+        case 'dashboard': {
+            $monthStart = date('Y-m-01');
+            $accounts = $pdo->query("SELECT * FROM accounts ORDER BY id ASC")->fetchAll();
+            $totalCashBank = 0.0;
+            foreach ($accounts as &$a) {
+                $a['current_balance'] = compute_account_balance($pdo, (int)$a['id'], (float)$a['opening_balance']);
+                $totalCashBank += $a['current_balance'];
+            }
+            unset($a);
+
+            // Customer Receivable & Supplier Payable
+            $custParties = $pdo->query("SELECT id, opening_balance FROM parties WHERE party_type='Customer'")->fetchAll();
+            $totalReceivable = 0.0;
+            foreach ($custParties as $cp) {
+                $pid = (int)$cp['id'];
+                $b = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND bill_type='Sale'")->fetchColumn();
+                $r = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.bill_type='Sale'")->fetchColumn();
+                $p = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND payment_type='Recovery'")->fetchColumn();
+                $totalReceivable += (float)$cp['opening_balance'] + $b - $r - $p;
+            }
+
+            $supParties = $pdo->query("SELECT id, opening_balance FROM parties WHERE party_type='Supplier'")->fetchAll();
+            $totalPayable = 0.0;
+            foreach ($supParties as $sp) {
+                $pid = (int)$sp['id'];
+                $b = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND bill_type='Purchase'")->fetchColumn();
+                $r = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.bill_type='Purchase'")->fetchColumn();
+                $p = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND payment_type='SupplierPayment'")->fetchColumn();
+                $totalPayable += (float)$sp['opening_balance'] + $b - $r - $p;
+            }
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE bill_type='Sale' AND bill_date >= ?");
+            $stmt->execute([$monthStart]);
+            $monthSales = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_type='Recovery' AND payment_date >= ?");
+            $stmt->execute([$monthStart]);
+            $monthRecoveries = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE expense_date >= ?");
+            $stmt->execute([$monthStart]);
+            $monthExpenses = (float)$stmt->fetchColumn();
+
+            $totalUnits = (int)$pdo->query("SELECT COALESCE(SUM(stock_qty),0) FROM products")->fetchColumn();
+            $stockValue = (float)$pdo->query("SELECT COALESCE(SUM(stock_qty * unit_price),0) FROM products")->fetchColumn();
+            $lowStock = $pdo->query("SELECT id, sku, name, stock_qty, min_stock FROM products WHERE stock_qty <= min_stock ORDER BY stock_qty ASC LIMIT 6")->fetchAll();
+
+            $recentBills = $pdo->query("
+                SELECT b.id, b.bill_no, b.bill_type, b.bill_date, b.total_amount, p.name AS party_name, p.id AS party_id
+                FROM bills b JOIN parties p ON p.id = b.party_id
+                ORDER BY b.bill_date DESC, b.id DESC LIMIT 6
+            ")->fetchAll();
+
+            $trend = [];
+            for ($i = 5; $i >= 0; $i--) {
+                $m = date('Y-m', strtotime("-$i months"));
+                $label = date('M', strtotime("-$i months"));
+                $sStmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE bill_type='Sale' AND bill_date LIKE ?");
+                $sStmt->execute([$m . '%']);
+                $rStmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments WHERE payment_type='Recovery' AND payment_date LIKE ?");
+                $rStmt->execute([$m . '%']);
+                $trend[] = ['month' => $label, 'sales' => (float)$sStmt->fetchColumn(), 'recoveries' => (float)$rStmt->fetchColumn()];
+            }
+
+            json_response([
+                'db_driver' => $driver,
+                'kpis' => [
+                    'total_cash_bank' => $totalCashBank,
+                    'total_receivable' => $totalReceivable,
+                    'total_payable' => $totalPayable,
+                    'month_sales' => $monthSales,
+                    'month_recoveries' => $monthRecoveries,
+                    'month_expenses' => $monthExpenses,
+                    'total_units' => $totalUnits,
+                    'stock_value' => $stockValue,
+                ],
+                'accounts' => $accounts,
+                'low_stock' => $lowStock,
+                'recent_bills' => $recentBills,
+                'trend' => $trend,
+            ]);
+        }
+
+        /* ---------------- ACCOUNTS ---------------- */
+        case 'accounts': {
+            $accounts = $pdo->query("SELECT * FROM accounts ORDER BY id ASC")->fetchAll();
+            foreach ($accounts as &$a) {
+                $a['current_balance'] = compute_account_balance($pdo, (int)$a['id'], (float)$a['opening_balance']);
+            }
+            unset($a);
+            $transfers = $pdo->query("
+                SELECT t.*, fa.name AS from_name, ta.name AS to_name
+                FROM account_transfers t
+                JOIN accounts fa ON fa.id = t.from_account_id
+                JOIN accounts ta ON ta.id = t.to_account_id
+                ORDER BY t.transfer_date DESC, t.id DESC
+            ")->fetchAll();
+            json_response(['accounts' => $accounts, 'transfers' => $transfers]);
+        }
+
+        case 'save_account': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $name = trim((string)($in['name'] ?? ''));
+            if ($name === '') json_response(['error' => 'Account name is required'], 422);
+            $type = trim((string)($in['account_type'] ?? 'Cash'));
+            $no = trim((string)($in['account_no'] ?? ''));
+            $opening = (float)($in['opening_balance'] ?? 0);
+            $notes = trim((string)($in['notes'] ?? ''));
+            if ($id) {
+                $pdo->prepare("UPDATE accounts SET name=?, account_type=?, account_no=?, opening_balance=?, notes=? WHERE id=?")
+                    ->execute([$name, $type, $no, $opening, $notes, $id]);
+            } else {
+                $pdo->prepare("INSERT INTO accounts (name, account_type, account_no, opening_balance, notes) VALUES (?,?,?,?,?)")
+                    ->execute([$name, $type, $no, $opening, $notes]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'transfer_account': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $from = (int)($in['from_account_id'] ?? 0);
+            $to = (int)($in['to_account_id'] ?? 0);
+            $amount = (float)($in['amount'] ?? 0);
+            $date = trim((string)($in['transfer_date'] ?? date('Y-m-d')));
+            $notes = trim((string)($in['notes'] ?? ''));
+            if ($from <= 0 || $to <= 0 || $from === $to || $amount <= 0) {
+                json_response(['error' => 'Valid source, destination accounts and positive amount are required'], 422);
+            }
+            $pdo->prepare("INSERT INTO account_transfers (from_account_id, to_account_id, transfer_date, amount, notes) VALUES (?,?,?,?,?)")
+                ->execute([$from, $to, $date, $amount, $notes]);
+            json_response(['ok' => true]);
+        }
+
+        /* ---------------- CATEGORIES & PRODUCTS ---------------- */
+        case 'categories': {
+            $cats = $pdo->query("
+                SELECT c.*, COUNT(p.id) AS product_count
+                FROM categories c LEFT JOIN products p ON p.category_id = c.id
+                GROUP BY c.id ORDER BY c.name ASC
+            ")->fetchAll();
+            json_response(['categories' => $cats]);
+        }
+
+        case 'save_category': {
+            require_role(['Admin', 'Manager']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $name = trim((string)($in['name'] ?? ''));
+            $desc = trim((string)($in['description'] ?? ''));
+            if ($name === '') json_response(['error' => 'Category name is required'], 422);
+            if ($id) {
+                $pdo->prepare("UPDATE categories SET name=?, description=? WHERE id=?")->execute([$name, $desc, $id]);
+            } else {
+                $pdo->prepare("INSERT INTO categories (name, description) VALUES (?,?)")->execute([$name, $desc]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'delete_category': {
+            require_role(['Admin', 'Manager']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $cnt = (int)$pdo->query("SELECT COUNT(*) FROM products WHERE category_id=$id")->fetchColumn();
+            if ($cnt > 0) json_response(['error' => 'Cannot delete category with existing products'], 422);
+            $pdo->prepare("DELETE FROM categories WHERE id=?")->execute([$id]);
+            json_response(['ok' => true]);
+        }
+
+        case 'products': {
+            $products = $pdo->query("
+                SELECT p.*, c.name AS category_name
+                FROM products p JOIN categories c ON c.id = p.category_id
+                ORDER BY p.sku ASC
+            ")->fetchAll();
+            json_response(['products' => $products]);
+        }
+
+        case 'save_product': {
+            require_role(['Admin', 'Manager']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $sku = trim((string)($in['sku'] ?? ''));
+            $name = trim((string)($in['name'] ?? ''));
+            $catId = (int)($in['category_id'] ?? 0);
+            if ($sku === '' || $name === '' || $catId <= 0) json_response(['error' => 'SKU, Name, and Category are required'], 422);
+            $color = trim((string)($in['color'] ?? 'Assorted'));
+            $purPrice = (float)($in['purchase_price'] ?? 0);
+            $unitPrice = (float)($in['unit_price'] ?? 0);
+            $stock = (int)($in['stock_qty'] ?? 0);
+            $minStock = (int)($in['min_stock'] ?? 25);
+
+            if ($id) {
+                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, purchase_price=?, unit_price=?, stock_qty=?, min_stock=? WHERE id=?")
+                    ->execute([$sku, $name, $catId, $color, $purPrice, $unitPrice, $stock, $minStock, $id]);
+            } else {
+                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, purchase_price, unit_price, stock_qty, min_stock) VALUES (?,?,?,?,?,?,?,?)")
+                    ->execute([$sku, $name, $catId, $color, $purPrice, $unitPrice, $stock, $minStock]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'adjust_stock': {
+            require_role(['Admin', 'Manager', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = (int)($in['id'] ?? 0);
+            $delta = (int)($in['delta'] ?? 0);
+            if ($id <= 0 || $delta === 0) json_response(['error' => 'Invalid adjustment'], 422);
+            $clampAdd = $driver === 'mysql' ? 'GREATEST(0, stock_qty + ?)' : 'MAX(0, stock_qty + ?)';
+            $pdo->prepare("UPDATE products SET stock_qty = $clampAdd WHERE id=?")->execute([$delta, $id]);
+            json_response(['ok' => true]);
+        }
+
+        /* ---------------- PARTIES (CUSTOMERS & SUPPLIERS) ---------------- */
+        case 'parties': {
+            $type = $_GET['type'] ?? '';
+            $where = '';
+            $params = [];
+            if ($type === 'Customer' || $type === 'Supplier') {
+                $where = 'WHERE p.party_type = ?';
+                $params[] = $type;
+            }
+            $stmt = $pdo->prepare("SELECT p.* FROM parties p $where ORDER BY p.name ASC");
+            $stmt->execute($params);
+            $parties = $stmt->fetchAll();
+
+            foreach ($parties as &$pt) {
+                $pid = (int)$pt['id'];
+                $billType = $pt['party_type'] === 'Supplier' ? 'Purchase' : 'Sale';
+                $payType = $pt['party_type'] === 'Supplier' ? 'SupplierPayment' : 'Recovery';
+
+                $totalBills = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND bill_type='$billType'")->fetchColumn();
+                $totalReturns = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND b.bill_type='$billType'")->fetchColumn();
+                $totalPayments = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND payment_type='$payType'")->fetchColumn();
+
+                $pt['total_bills'] = $totalBills;
+                $pt['total_returns'] = $totalReturns;
+                $pt['total_payments'] = $totalPayments;
+                $pt['current_balance'] = (float)$pt['opening_balance'] + $totalBills - $totalReturns - $totalPayments;
+            }
+            unset($pt);
+            json_response(['parties' => $parties]);
+        }
+
+        case 'save_party': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $type = ($in['party_type'] ?? 'Customer') === 'Supplier' ? 'Supplier' : 'Customer';
+            $name = trim((string)($in['name'] ?? ''));
+            if ($name === '') json_response(['error' => 'Party name is required'], 422);
+            $city = trim((string)($in['city'] ?? ''));
+            $phone = trim((string)($in['phone'] ?? ''));
+            $address = trim((string)($in['address'] ?? ''));
+            $opening = (float)($in['opening_balance'] ?? 0);
+            $notes = trim((string)($in['notes'] ?? ''));
+
+            if ($id) {
+                $pdo->prepare("UPDATE parties SET party_type=?, name=?, city=?, phone=?, address=?, opening_balance=?, notes=? WHERE id=?")
+                    ->execute([$type, $name, $city, $phone, $address, $opening, $notes, $id]);
+            } else {
+                $pdo->prepare("INSERT INTO parties (party_type, name, city, phone, address, opening_balance, notes) VALUES (?,?,?,?,?,?,?)")
+                    ->execute([$type, $name, $city, $phone, $address, $opening, $notes]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'party_ledger': {
+            $partyId = (int)($_GET['party_id'] ?? 0);
+            $stmt = $pdo->prepare("SELECT * FROM parties WHERE id=?");
+            $stmt->execute([$partyId]);
+            $party = $stmt->fetch();
+            if (!$party) json_response(['error' => 'Party not found'], 404);
+
+            $from = trim((string)($_GET['from'] ?? ''));
+            $to = trim((string)($_GET['to'] ?? ''));
+            $billType = $party['party_type'] === 'Supplier' ? 'Purchase' : 'Sale';
+            $payType = $party['party_type'] === 'Supplier' ? 'SupplierPayment' : 'Recovery';
+
+            $bf = (float)$party['opening_balance'];
+            if ($from !== '') {
+                $s1 = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=? AND bill_type=? AND bill_date < ?");
+                $s1->execute([$partyId, $billType, $from]);
+                $s2 = $pdo->prepare("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=? AND b.bill_type=? AND br.return_date < ?");
+                $s2->execute([$partyId, $billType, $from]);
+                $s3 = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=? AND payment_type=? AND payment_date < ?");
+                $s3->execute([$partyId, $payType, $from]);
+                $bf += (float)$s1->fetchColumn() - (float)$s2->fetchColumn() - (float)$s3->fetchColumn();
+            }
+
+            $wDateB = ''; $pB = [$partyId, $billType];
+            $wDateR = ''; $pR = [$partyId, $billType];
+            $wDateP = ''; $pP = [$partyId, $payType];
+            if ($from !== '') {
+                $wDateB .= ' AND b.bill_date >= ?'; $pB[] = $from;
+                $wDateR .= ' AND br.return_date >= ?'; $pR[] = $from;
+                $wDateP .= ' AND py.payment_date >= ?'; $pP[] = $from;
+            }
+            if ($to !== '') {
+                $wDateB .= ' AND b.bill_date <= ?'; $pB[] = $to;
+                $wDateR .= ' AND br.return_date <= ?'; $pR[] = $to;
+                $wDateP .= ' AND py.payment_date <= ?'; $pP[] = $to;
+            }
+
+            $itemsExpr = $driver === 'mysql'
+                ? "GROUP_CONCAT(CONCAT(pr.name, ' x', bi.qty) SEPARATOR ', ')"
+                : "GROUP_CONCAT(pr.name || ' x' || bi.qty, ', ')";
+            $retPartExpr = $driver === 'mysql'
+                ? "CONCAT('Return against ', b.bill_no)"
+                : "('Return against ' || b.bill_no)";
+            $payPartExpr = $driver === 'mysql'
+                ? "CONCAT(py.payment_type, ' via ', ac.name)"
+                : "(py.payment_type || ' via ' || ac.name)";
+
+            $bStmt = $pdo->prepare("
+                SELECT b.id, b.bill_date AS tx_date, 'bill' AS type, b.bill_no AS ref,
+                       b.total_amount AS debit, 0.0 AS credit, b.notes,
+                       (SELECT $itemsExpr FROM bill_items bi JOIN products pr ON pr.id=bi.product_id WHERE bi.bill_id=b.id) AS particulars
+                FROM bills b WHERE b.party_id=? AND b.bill_type=? $wDateB
+            ");
+            $bStmt->execute($pB);
+
+            $rStmt = $pdo->prepare("
+                SELECT br.id, br.return_date AS tx_date, 'return' AS type, br.return_no AS ref,
+                       0.0 AS debit, br.total_amount AS credit, br.notes,
+                       $retPartExpr AS particulars
+                FROM bill_returns br JOIN bills b ON b.id=br.bill_id
+                WHERE b.party_id=? AND b.bill_type=? $wDateR
+            ");
+            $rStmt->execute($pR);
+
+            $pStmt = $pdo->prepare("
+                SELECT py.id, py.payment_date AS tx_date, 'payment' AS type,
+                       COALESCE(NULLIF(py.reference_no,''), ac.name) AS ref,
+                       0.0 AS debit, py.amount AS credit, py.notes,
+                       $payPartExpr AS particulars
+                FROM payments py JOIN accounts ac ON ac.id=py.account_id
+                WHERE py.party_id=? AND py.payment_type=? $wDateP
+            ");
+            $pStmt->execute($pP);
+
+            $entries = array_merge($bStmt->fetchAll(), $rStmt->fetchAll(), $pStmt->fetchAll());
+            usort($entries, fn($a, $b) => strcmp($a['tx_date'], $b['tx_date']) ?: ($a['id'] <=> $b['id']));
+
+            $running = $bf;
+            $totDebit = 0.0;
+            $totCredit = 0.0;
+            foreach ($entries as &$e) {
+                $d = (float)$e['debit'];
+                $c = (float)$e['credit'];
+                $running += $d - $c;
+                $totDebit += $d;
+                $totCredit += $c;
+                $e['balance'] = $running;
+            }
+            unset($e);
+
+            json_response([
+                'party' => $party,
+                'brought_forward' => $bf,
+                'total_debit' => $totDebit,
+                'total_credit' => $totCredit,
+                'closing_balance' => $running,
+                'entries' => $entries,
+            ]);
+        }
+
+        /* ---------------- BILLS (SALE & PURCHASE) & RETURNS ---------------- */
+        case 'bills': {
+            $type = $_GET['type'] ?? '';
+            $where = ($type === 'Sale' || $type === 'Purchase') ? "WHERE b.bill_type = '$type'" : '';
+            $bills = $pdo->query("
+                SELECT b.*, p.name AS party_name, p.city AS party_city, p.phone AS party_phone, p.address AS party_address, p.party_type,
+                       COALESCE((SELECT SUM(br.total_amount) FROM bill_returns br WHERE br.bill_id = b.id), 0) AS returned_amount
+                FROM bills b
+                JOIN parties p ON p.id = b.party_id
+                $where
+                ORDER BY b.bill_date DESC, b.id DESC
+            ")->fetchAll();
+
+            $itStmt = $pdo->prepare("SELECT bi.*, pr.sku, pr.name AS product_name, pr.color FROM bill_items bi JOIN products pr ON pr.id=bi.product_id WHERE bi.bill_id=?");
+            $retStmt = $pdo->prepare("SELECT * FROM bill_returns WHERE bill_id=? ORDER BY return_date DESC, id DESC");
+            foreach ($bills as &$b) {
+                $itStmt->execute([$b['id']]);
+                $b['items'] = $itStmt->fetchAll();
+                $retStmt->execute([$b['id']]);
+                $b['returns'] = $retStmt->fetchAll();
+            }
+            unset($b);
+            json_response(['bills' => $bills]);
+        }
+
+        case 'create_bill': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $billType = ($in['bill_type'] ?? 'Sale') === 'Purchase' ? 'Purchase' : 'Sale';
+            $partyId = (int)($in['party_id'] ?? 0);
+            $billDate = trim((string)($in['bill_date'] ?? date('Y-m-d')));
+            $discount = max(0.0, (float)($in['discount'] ?? 0));
+            $paidNow = max(0.0, (float)($in['paid_amount'] ?? 0));
+            $accountId = (int)($in['account_id'] ?? 0);
+            $notes = trim((string)($in['notes'] ?? ''));
+            $items = $in['items'] ?? [];
+
+            if ($partyId <= 0 || !is_array($items) || count($items) === 0) {
+                json_response(['error' => 'Party and at least one item are required'], 422);
+            }
+            if ($paidNow > 0 && $accountId <= 0) {
+                json_response(['error' => 'Please select an Account for the paid amount'], 422);
+            }
+
+            $pdo->beginTransaction();
+            try {
+                $subtotal = 0.0;
+                $clean = [];
+                foreach ($items as $it) {
+                    $pid = (int)($it['product_id'] ?? 0);
+                    $qty = (int)($it['qty'] ?? 0);
+                    $price = (float)($it['unit_price'] ?? 0);
+                    if ($pid <= 0 || $qty <= 0 || $price < 0) throw new RuntimeException('Invalid bill item');
+                    $lt = $qty * $price;
+                    $subtotal += $lt;
+                    $clean[] = [$pid, $qty, $price, $lt];
+                }
+                $total = max(0.0, $subtotal - $discount);
+                $prefix = $billType === 'Purchase' ? 'PUR-' : 'INV-';
+                $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id),0)+1001 FROM bills")->fetchColumn();
+                $billNo = $prefix . $nextNum;
+
+                $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?)")
+                    ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $notes, $user['id']]);
+                $billId = (int)$pdo->lastInsertId();
+
+                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, unit_price, line_total) VALUES (?,?,?,?,?)");
+                $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
+                $updStock = $billType === 'Sale'
+                    ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=?")
+                    : $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=?");
+                foreach ($clean as $c) {
+                    $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3]]);
+                    $updStock->execute([$c[1], $c[0]]);
+                }
+
+                if ($paidNow > 0 && $accountId > 0) {
+                    $payType = $billType === 'Purchase' ? 'SupplierPayment' : 'Recovery';
+                    $pdo->prepare("INSERT INTO payments (payment_type, party_id, account_id, payment_date, amount, reference_no, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
+                        ->execute([$payType, $partyId, $accountId, $billDate, $paidNow, $billNo, 'Paid with ' . $billNo, $user['id']]);
+                }
+
+                $pdo->commit();
+                json_response(['ok' => true, 'id' => $billId, 'bill_no' => $billNo]);
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                json_response(['error' => $e->getMessage()], 422);
+            }
+        }
+
+        case 'delete_bill': {
+            require_role(['Admin', 'Manager']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $bill = $pdo->query("SELECT * FROM bills WHERE id=$id")->fetch();
+            if (!$bill) json_response(['error' => 'Bill not found'], 404);
+
+            $pdo->beginTransaction();
+            try {
+                $items = $pdo->query("SELECT product_id, qty FROM bill_items WHERE bill_id=$id")->fetchAll();
+                $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
+                $adj = $bill['bill_type'] === 'Sale'
+                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=?")
+                    : $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=?");
+                foreach ($items as $it) $adj->execute([$it['qty'], $it['product_id']]);
+                $pdo->prepare("DELETE FROM bills WHERE id=?")->execute([$id]);
+                $pdo->commit();
+                json_response(['ok' => true]);
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                json_response(['error' => $e->getMessage()], 500);
+            }
+        }
+
+        case 'create_return': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $billId = (int)($in['bill_id'] ?? 0);
+            $retDate = trim((string)($in['return_date'] ?? date('Y-m-d')));
+            $notes = trim((string)($in['notes'] ?? ''));
+            $items = $in['items'] ?? [];
+
+            $bill = $pdo->query("SELECT * FROM bills WHERE id=$billId")->fetch();
+            if (!$bill || !is_array($items) || count($items) === 0) {
+                json_response(['error' => 'Valid bill and return items are required'], 422);
+            }
+
+            $pdo->beginTransaction();
+            try {
+                $total = 0.0;
+                $clean = [];
+                foreach ($items as $it) {
+                    $pid = (int)($it['product_id'] ?? 0);
+                    $qty = (int)($it['qty'] ?? 0);
+                    $price = (float)($it['unit_price'] ?? 0);
+                    if ($qty <= 0) continue;
+                    $lt = $qty * $price;
+                    $total += $lt;
+                    $clean[] = [$pid, $qty, $price, $lt];
+                }
+                if (count($clean) === 0) throw new RuntimeException('Enter return quantity for at least one item');
+
+                $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id),0)+1001 FROM bill_returns")->fetchColumn();
+                $retNo = 'RET-' . $nextNum;
+
+                $pdo->prepare("INSERT INTO bill_returns (return_no, bill_id, return_date, total_amount, notes, created_by) VALUES (?,?,?,?,?,?)")
+                    ->execute([$retNo, $billId, $retDate, $total, $notes, $user['id']]);
+                $retId = (int)$pdo->lastInsertId();
+
+                $insRI = $pdo->prepare("INSERT INTO bill_return_items (return_id, product_id, qty, unit_price, line_total) VALUES (?,?,?,?,?)");
+                $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
+                $adjStock = $bill['bill_type'] === 'Sale'
+                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=?")
+                    : $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=?");
+                foreach ($clean as $c) {
+                    $insRI->execute([$retId, $c[0], $c[1], $c[2], $c[3]]);
+                    $adjStock->execute([$c[1], $c[0]]);
+                }
+
+                $pdo->commit();
+                json_response(['ok' => true, 'return_no' => $retNo]);
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                json_response(['error' => $e->getMessage()], 422);
+            }
+        }
+
+        /* ---------------- PAYMENTS (RECOVERIES & SUPPLIER PAYMENTS) ---------------- */
+        case 'payments': {
+            $type = $_GET['type'] ?? '';
+            $where = ($type === 'Recovery' || $type === 'SupplierPayment') ? "WHERE py.payment_type = '$type'" : '';
+            $rows = $pdo->query("
+                SELECT py.*, p.name AS party_name, p.city AS party_city, p.party_type, ac.name AS account_name
+                FROM payments py
+                JOIN parties p ON p.id = py.party_id
+                JOIN accounts ac ON ac.id = py.account_id
+                $where
+                ORDER BY py.payment_date DESC, py.id DESC
+            ")->fetchAll();
+            json_response(['payments' => $rows]);
+        }
+
+        case 'create_payment': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $payType = ($in['payment_type'] ?? 'Recovery') === 'SupplierPayment' ? 'SupplierPayment' : 'Recovery';
+            $partyId = (int)($in['party_id'] ?? 0);
+            $accId = (int)($in['account_id'] ?? 0);
+            $date = trim((string)($in['payment_date'] ?? date('Y-m-d')));
+            $amount = (float)($in['amount'] ?? 0);
+            $ref = trim((string)($in['reference_no'] ?? ''));
+            $notes = trim((string)($in['notes'] ?? ''));
+            if ($partyId <= 0 || $accId <= 0 || $amount <= 0) json_response(['error' => 'Party, Account, and positive Amount are required'], 422);
+
+            $pdo->prepare("INSERT INTO payments (payment_type, party_id, account_id, payment_date, amount, reference_no, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
+                ->execute([$payType, $partyId, $accId, $date, $amount, $ref, $notes, $user['id']]);
+            json_response(['ok' => true]);
+        }
+
+        case 'delete_payment': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $pdo->prepare("DELETE FROM payments WHERE id=?")->execute([$id]);
+            json_response(['ok' => true]);
+        }
+
+        /* ---------------- EXPENSE ACCOUNTS & EXPENSES ---------------- */
+        case 'expenses': {
+            $expAccounts = $pdo->query("
+                SELECT ea.*, COALESCE(SUM(e.amount),0) AS total_spent
+                FROM expense_accounts ea LEFT JOIN expenses e ON e.expense_account_id = ea.id
+                GROUP BY ea.id ORDER BY ea.name ASC
+            ")->fetchAll();
+            $expenses = $pdo->query("
+                SELECT e.*, ea.name AS expense_account_name, ac.name AS account_name
+                FROM expenses e
+                JOIN expense_accounts ea ON ea.id = e.expense_account_id
+                JOIN accounts ac ON ac.id = e.account_id
+                ORDER BY e.expense_date DESC, e.id DESC
+            ")->fetchAll();
+            json_response(['expense_accounts' => $expAccounts, 'expenses' => $expenses]);
+        }
+
+        case 'save_expense_account': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $name = trim((string)($in['name'] ?? ''));
+            $desc = trim((string)($in['description'] ?? ''));
+            if ($name === '') json_response(['error' => 'Expense account name is required'], 422);
+            $pdo->prepare("INSERT INTO expense_accounts (name, description) VALUES (?,?)")->execute([$name, $desc]);
+            json_response(['ok' => true]);
+        }
+
+        case 'create_expense': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $eaId = (int)($in['expense_account_id'] ?? 0);
+            $accId = (int)($in['account_id'] ?? 0);
+            $date = trim((string)($in['expense_date'] ?? date('Y-m-d')));
+            $desc = trim((string)($in['description'] ?? ''));
+            $amount = (float)($in['amount'] ?? 0);
+            $ref = trim((string)($in['reference_no'] ?? ''));
+            if ($eaId <= 0 || $accId <= 0 || $desc === '' || $amount <= 0) {
+                json_response(['error' => 'Expense account, payment account, description, and positive amount are required'], 422);
+            }
+            $pdo->prepare("INSERT INTO expenses (expense_account_id, account_id, expense_date, description, amount, reference_no, created_by) VALUES (?,?,?,?,?,?,?)")
+                ->execute([$eaId, $accId, $date, $desc, $amount, $ref, $user['id']]);
+            json_response(['ok' => true]);
+        }
+
+        case 'delete_expense': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $pdo->prepare("DELETE FROM expenses WHERE id=?")->execute([$id]);
+            json_response(['ok' => true]);
+        }
+
+        /* ---------------- STAFF & SALARIES ---------------- */
+        case 'staff': {
+            $rows = $pdo->query("SELECT * FROM staff ORDER BY name ASC")->fetchAll();
+            foreach ($rows as &$s) {
+                $sid = (int)$s['id'];
+                $accrued = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM staff_transactions WHERE staff_id=$sid AND tx_type='SalaryAccrual'")->fetchColumn();
+                $paid = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM staff_transactions WHERE staff_id=$sid AND tx_type IN ('SalaryPaid','Advance')")->fetchColumn();
+                $s['total_accrued'] = $accrued;
+                $s['total_paid'] = $paid;
+                $s['balance'] = (float)$s['opening_balance'] + $accrued - $paid;
+            }
+            unset($s);
+            json_response(['staff' => $rows]);
+        }
+
+        case 'save_staff': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $name = trim((string)($in['name'] ?? ''));
+            if ($name === '') json_response(['error' => 'Staff name is required'], 422);
+            $desig = trim((string)($in['designation'] ?? 'Operator'));
+            $phone = trim((string)($in['phone'] ?? ''));
+            $sal = (float)($in['monthly_salary'] ?? 0);
+            $join = trim((string)($in['joining_date'] ?? date('Y-m-d')));
+            $open = (float)($in['opening_balance'] ?? 0);
+            if ($id) {
+                $pdo->prepare("UPDATE staff SET name=?, designation=?, phone=?, monthly_salary=?, joining_date=?, opening_balance=? WHERE id=?")
+                    ->execute([$name, $desig, $phone, $sal, $join, $open, $id]);
+            } else {
+                $pdo->prepare("INSERT INTO staff (name, designation, phone, monthly_salary, joining_date, opening_balance) VALUES (?,?,?,?,?,?)")
+                    ->execute([$name, $desig, $phone, $sal, $join, $open]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'staff_ledger': {
+            $sid = (int)($_GET['staff_id'] ?? 0);
+            $st = $pdo->query("SELECT * FROM staff WHERE id=$sid")->fetch();
+            if (!$st) json_response(['error' => 'Staff not found'], 404);
+            $txs = $pdo->query("
+                SELECT st.*, ac.name AS account_name
+                FROM staff_transactions st LEFT JOIN accounts ac ON ac.id = st.account_id
+                WHERE st.staff_id = $sid
+                ORDER BY st.tx_date ASC, st.id ASC
+            ")->fetchAll();
+            $running = (float)$st['opening_balance'];
+            foreach ($txs as &$t) {
+                if ($t['tx_type'] === 'SalaryAccrual') {
+                    $t['credit'] = (float)$t['amount'];
+                    $t['debit'] = 0.0;
+                    $running += $t['credit'];
+                } else {
+                    $t['debit'] = (float)$t['amount'];
+                    $t['credit'] = 0.0;
+                    $running -= $t['debit'];
+                }
+                $t['balance'] = $running;
+            }
+            unset($t);
+            json_response(['staff' => $st, 'entries' => $txs, 'closing_balance' => $running]);
+        }
+
+        case 'create_staff_tx': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $sid = (int)($in['staff_id'] ?? 0);
+            $type = in_array($in['tx_type'] ?? '', ['SalaryAccrual', 'SalaryPaid', 'Advance'], true) ? $in['tx_type'] : 'SalaryPaid';
+            $accId = !empty($in['account_id']) ? (int)$in['account_id'] : null;
+            $date = trim((string)($in['tx_date'] ?? date('Y-m-d')));
+            $amount = (float)($in['amount'] ?? 0);
+            $notes = trim((string)($in['notes'] ?? ''));
+            if ($sid <= 0 || $amount <= 0) json_response(['error' => 'Staff and positive amount required'], 422);
+            if ($type !== 'SalaryAccrual' && !$accId) json_response(['error' => 'Select payment account'], 422);
+
+            $pdo->prepare("INSERT INTO staff_transactions (staff_id, tx_type, account_id, tx_date, amount, notes, created_by) VALUES (?,?,?,?,?,?,?)")
+                ->execute([$sid, $type, $accId, $date, $amount, $notes, $user['id']]);
+            json_response(['ok' => true]);
+        }
+
+        /* ---------------- USERS & ROLES ---------------- */
+        case 'users': {
+            require_role(['Admin']);
+            $users = $pdo->query("SELECT id, username, full_name, role, is_active, created_at FROM users ORDER BY id ASC")->fetchAll();
+            json_response(['users' => $users]);
+        }
+
+        case 'save_user': {
+            require_role(['Admin']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $username = trim((string)($in['username'] ?? ''));
+            $fullName = trim((string)($in['full_name'] ?? ''));
+            $role = in_array($in['role'] ?? '', ['Admin', 'Manager', 'Accountant', 'Operator'], true) ? $in['role'] : 'Operator';
+            $password = (string)($in['password'] ?? '');
+            $isActive = isset($in['is_active']) ? (int)$in['is_active'] : 1;
+
+            if ($username === '' || $fullName === '') json_response(['error' => 'Username and Full Name are required'], 422);
+            if ($id) {
+                if ($password !== '') {
+                    $pdo->prepare("UPDATE users SET username=?, full_name=?, role=?, is_active=?, password_hash=? WHERE id=?")
+                        ->execute([$username, $fullName, $role, $isActive, password_hash($password, PASSWORD_DEFAULT), $id]);
+                } else {
+                    $pdo->prepare("UPDATE users SET username=?, full_name=?, role=?, is_active=? WHERE id=?")
+                        ->execute([$username, $fullName, $role, $isActive, $id]);
+                }
+            } else {
+                if ($password === '') json_response(['error' => 'Password is required for new user'], 422);
+                $pdo->prepare("INSERT INTO users (username, full_name, role, is_active, password_hash) VALUES (?,?,?,?,?)")
+                    ->execute([$username, $fullName, $role, $isActive, password_hash($password, PASSWORD_DEFAULT)]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        default:
+            json_response(['error' => 'Unknown action: ' . $action], 404);
+    }
+} catch (Throwable $e) {
+    json_response(['error' => $e->getMessage()], 500);
+}

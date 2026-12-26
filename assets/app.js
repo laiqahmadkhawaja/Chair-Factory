@@ -1,0 +1,1776 @@
+(() => {
+  const state = {
+    user: null,
+    view: 'dashboard',
+    partyTab: 'All',
+    billTab: 'All',
+    prodTab: 'products',
+    parties: [],
+    products: [],
+    categories: [],
+    accounts: [],
+    selectedPartyId: null,
+    selectedStaffId: null,
+    ledgerFilter: { from: '', to: '' },
+  };
+
+  const $loginScreen = document.getElementById('login-screen');
+  const $appShell = document.getElementById('app-shell');
+  const $content = document.getElementById('app-content');
+  const $pageTitle = document.getElementById('page-title');
+  const $modalBackdrop = document.getElementById('modal-backdrop');
+  const $modalTitle = document.getElementById('modal-title');
+  const $modalBody = document.getElementById('modal-body');
+  const $toast = document.getElementById('toast');
+  const $sidebar = document.getElementById('sidebar');
+  const $printArea = document.getElementById('print-area');
+
+  const fmtRs = (n) => 'Rs. ' + Math.round(Number(n || 0)).toLocaleString('en-PK');
+  const todayStr = () => new Date().toISOString().slice(0, 10);
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  function showToast(msg) {
+    $toast.textContent = msg;
+    $toast.classList.remove('hidden');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => $toast.classList.add('hidden'), 2800);
+  }
+
+  async function api(action, opts = {}) {
+    const qs = new URLSearchParams({ action });
+    if (opts.params) {
+      Object.entries(opts.params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && v !== '') qs.set(k, v);
+      });
+    }
+    const isPost = opts.method === 'POST';
+    const res = await fetch(`api/index.php?${qs.toString()}`, {
+      method: isPost ? 'POST' : 'GET',
+      headers: isPost ? { 'Content-Type': 'application/json' } : undefined,
+      body: isPost ? JSON.stringify(opts.body || {}) : undefined,
+    });
+    const data = await res.json();
+    if (res.status === 401 && data.auth_required) {
+      showLogin();
+      throw new Error('Session expired. Please login.');
+    }
+    if (!res.ok || data.error) {
+      throw new Error(data.error || 'Request failed');
+    }
+    return data;
+  }
+
+  function initDataTables(root = $content) {
+    if (typeof window.DataTable !== 'function') return;
+    root.querySelectorAll('table.dt-table').forEach((tbl) => {
+      if (tbl.dataset.dtInit) return;
+      tbl.dataset.dtInit = '1';
+      new window.DataTable(tbl, {
+        pageLength: 10,
+        order: [],
+        language: { search: 'Search:', lengthMenu: 'Show _MENU_' },
+      });
+    });
+  }
+
+  function openModal(title, html) {
+    $modalTitle.textContent = title;
+    $modalBody.innerHTML = html;
+    $modalBackdrop.classList.remove('hidden');
+  }
+
+  function closeModal() {
+    $modalBackdrop.classList.add('hidden');
+    $modalBody.innerHTML = '';
+  }
+
+  document.getElementById('modal-close').addEventListener('click', closeModal);
+  $modalBackdrop.addEventListener('click', (e) => {
+    if (e.target === $modalBackdrop) closeModal();
+  });
+
+  document.getElementById('btn-mobile-menu').addEventListener('click', () => {
+    $sidebar.classList.toggle('open');
+  });
+
+  function showLogin() {
+    state.user = null;
+    $appShell.classList.add('hidden');
+    $loginScreen.classList.remove('hidden');
+  }
+
+  function getRouteFromUrl() {
+    const qs = new URLSearchParams(window.location.search);
+    const view = qs.get('view') || 'dashboard';
+    const extra = {};
+    if (qs.get('partyId')) {
+      extra.partyId = Number(qs.get('partyId'));
+      state.selectedPartyId = extra.partyId;
+    }
+    if (qs.get('staffId')) {
+      extra.staffId = Number(qs.get('staffId'));
+      state.selectedStaffId = extra.staffId;
+    }
+    if (qs.get('billType')) extra.billType = qs.get('billType');
+    return { view, extra };
+  }
+
+  function syncUrl(view, extra = {}, replace = false) {
+    const qs = new URLSearchParams();
+    qs.set('view', view);
+    if (view === 'ledger' && (extra.partyId || state.selectedPartyId)) {
+      qs.set('partyId', String(extra.partyId || state.selectedPartyId));
+    } else if (view === 'staff_ledger' && (extra.staffId || state.selectedStaffId)) {
+      qs.set('staffId', String(extra.staffId || state.selectedStaffId));
+    } else if (view === 'new_bill') {
+      if (extra.billType) qs.set('billType', extra.billType);
+      if (extra.partyId) qs.set('partyId', String(extra.partyId));
+    }
+    const nextUrl = `${window.location.pathname}?${qs.toString()}`;
+    if (replace) history.replaceState(null, '', nextUrl);
+    else if (window.location.search !== `?${qs.toString()}`) history.pushState(null, '', nextUrl);
+  }
+
+  function showApp(user) {
+    state.user = user;
+    $loginScreen.classList.add('hidden');
+    $appShell.classList.remove('hidden');
+    document.getElementById('user-name').textContent = user.full_name;
+    document.getElementById('user-role').textContent = user.role;
+    document.getElementById('user-avatar').textContent = (user.full_name || 'U')[0].toUpperCase();
+    document.getElementById('topbar-role-badge').textContent = user.role;
+    document.getElementById('nav-users').classList.toggle('hidden', user.role !== 'Admin');
+    const { view, extra } = getRouteFromUrl();
+    navigate(view, { ...extra, replaceUrl: true });
+  }
+
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('login-error');
+    errEl.classList.add('hidden');
+    try {
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      const res = await api('login', { method: 'POST', body: fd });
+      showApp(res.user);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
+  document.getElementById('btn-logout').addEventListener('click', async () => {
+    await api('logout', { method: 'POST' });
+    showLogin();
+  });
+
+  function setActiveNav(view) {
+    state.view = view;
+    $sidebar.classList.remove('open');
+    document.querySelectorAll('[data-view]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.view === view);
+    });
+    const titles = {
+      dashboard: 'Dashboard',
+      accounts: 'Accounts (Cash & Bank)',
+      parties: 'Parties & Ledgers',
+      ledger: 'Party Ledger (Khata)',
+      bills: 'Bills & Returns',
+      new_bill: 'Create New Bill',
+      payments: 'Recoveries & Payments',
+      products: 'Products & Categories',
+      expenses: 'Expense Accounts',
+      staff: 'Staff & Salaries',
+      staff_ledger: 'Staff Salary Ledger',
+      users: 'Users & Roles',
+    };
+    $pageTitle.textContent = titles[view] || 'Style Molded Furniture';
+  }
+
+  document.querySelectorAll('[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => navigate(btn.dataset.view));
+  });
+
+  document.getElementById('btn-quick-bill').addEventListener('click', () => navigate('new_bill', { billType: 'Sale' }));
+  document.getElementById('btn-quick-payment').addEventListener('click', () => openPaymentModal('Recovery'));
+
+  async function ensureLookups() {
+    const [pRes, prRes, acRes, catRes] = await Promise.all([
+      api('parties'),
+      api('products'),
+      api('accounts'),
+      api('categories'),
+    ]);
+    state.parties = pRes.parties;
+    state.products = prRes.products;
+    state.accounts = acRes.accounts;
+    state.categories = catRes.categories;
+  }
+
+  async function navigate(view, extra = {}) {
+    if (!extra.skipUrl) {
+      syncUrl(view, extra, !!extra.replaceUrl);
+    }
+    setActiveNav(view);
+    $content.innerHTML = '<div class="loading-state">Loading...</div>';
+    try {
+      if (view === 'dashboard') await renderDashboard();
+      else if (view === 'accounts') await renderAccounts();
+      else if (view === 'parties') await renderParties();
+      else if (view === 'ledger') await renderLedger(extra.partyId || state.selectedPartyId);
+      else if (view === 'bills') await renderBills();
+      else if (view === 'new_bill') await renderNewBill(extra);
+      else if (view === 'payments') await renderPayments();
+      else if (view === 'products') await renderProducts();
+      else if (view === 'expenses') await renderExpenses();
+      else if (view === 'staff') await renderStaff();
+      else if (view === 'staff_ledger') await renderStaffLedger(extra.staffId || state.selectedStaffId);
+      else if (view === 'users') await renderUsers();
+      initDataTables($content);
+    } catch (err) {
+      $content.innerHTML = `<div class="card"><div class="card-body">Error: ${esc(err.message)}</div></div>`;
+    }
+  }
+
+  /* ---------------- 1. DASHBOARD ---------------- */
+  async function renderDashboard() {
+    const data = await api('dashboard');
+    const k = data.kpis;
+    const maxTrend = Math.max(1, ...data.trend.flatMap((t) => [t.sales, t.recoveries]));
+    const barsSvg = data.trend
+      .map((t, idx) => {
+        const x = 35 + idx * 78;
+        const hS = Math.round((t.sales / maxTrend) * 120);
+        const hR = Math.round((t.recoveries / maxTrend) * 120);
+        return `
+          <rect x="${x}" y="${140 - hS}" width="24" height="${hS}" rx="4" fill="#0f766e" />
+          <rect x="${x + 28}" y="${140 - hR}" width="24" height="${hR}" rx="4" fill="#d97706" />
+          <text x="${x + 26}" y="160" text-anchor="middle" font-size="11" fill="#64748b">${esc(t.month)}</text>
+        `;
+      })
+      .join('');
+
+    $content.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Total Cash &amp; Bank Balance</div>
+          <div class="kpi-value" style="color:var(--primary)">${fmtRs(k.total_cash_bank)}</div>
+          <div class="kpi-sub">${data.accounts.length} active accounts</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Customer Receivable</div>
+          <div class="kpi-value" style="color:var(--danger)">${fmtRs(k.total_receivable)}</div>
+          <div class="kpi-sub">Market recovery pending</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Supplier Payable</div>
+          <div class="kpi-value" style="color:var(--accent)">${fmtRs(k.total_payable)}</div>
+          <div class="kpi-sub">Due to raw material suppliers</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Factory Chair Stock</div>
+          <div class="kpi-value">${Number(k.total_units).toLocaleString()} pcs</div>
+          <div class="kpi-sub">Est. Value ${fmtRs(k.stock_value)}</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title">Sales vs Recoveries (6 Months)</span></div>
+          <div class="card-body">
+            <div class="chart-legend">
+              <span><span class="legend-dot" style="background:#0f766e"></span>Sales</span>
+              <span><span class="legend-dot" style="background:#d97706"></span>Recoveries</span>
+            </div>
+            <div class="chart-wrap">
+              <svg viewBox="0 0 510 175" width="100%" height="175">
+                <line x1="20" y1="140" x2="495" y2="140" stroke="#e2e8f0" />
+                ${barsSvg}
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Cash &amp; Bank Accounts</span>
+            <button class="btn btn-outline btn-sm" id="dash-go-acc">Manage</button>
+          </div>
+          <div class="table-wrap">
+            <table class="plain-table">
+              <thead><tr><th>Account</th><th>Type</th><th class="text-right">Balance</th></tr></thead>
+              <tbody>
+                ${data.accounts
+                  .map(
+                    (a) => `<tr><td><strong>${esc(a.name)}</strong></td><td><span class="badge badge-slate">${esc(a.account_type)}</span></td><td class="text-right"><strong>${fmtRs(a.current_balance)}</strong></td></tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title">Recent Bills</span></div>
+          <div class="table-wrap">
+            <table class="plain-table">
+              <thead><tr><th>Bill #</th><th>Date</th><th>Party</th><th class="text-right">Amount</th></tr></thead>
+              <tbody>
+                ${data.recent_bills
+                  .map(
+                    (b) => `<tr>
+                      <td><span class="badge ${b.bill_type === 'Sale' ? 'badge-teal' : 'badge-amber'}">${esc(b.bill_no)}</span></td>
+                      <td>${esc(b.bill_date)}</td>
+                      <td><a href="#" data-open-led="${b.party_id}" style="color:inherit;font-weight:600">${esc(b.party_name)}</a></td>
+                      <td class="text-right"><strong>${fmtRs(b.total_amount)}</strong></td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span class="card-title">Low Stock Alerts</span></div>
+          <div class="table-wrap">
+            <table class="plain-table">
+              <thead><tr><th>SKU</th><th>Product</th><th class="text-right">Stock</th></tr></thead>
+              <tbody>
+                ${
+                  data.low_stock.length
+                    ? data.low_stock
+                        .map((pr) => `<tr><td>${esc(pr.sku)}</td><td>${esc(pr.name)}</td><td class="text-right"><span class="badge badge-red">${pr.stock_qty} pcs</span></td></tr>`)
+                        .join('')
+                    : '<tr><td colspan="3" style="color:var(--muted)">All products have healthy stock.</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('dash-go-acc')?.addEventListener('click', () => navigate('accounts'));
+    $content.querySelectorAll('[data-open-led]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.selectedPartyId = Number(el.dataset.openLed);
+        navigate('ledger', { partyId: state.selectedPartyId });
+      })
+    );
+  }
+
+  /* ---------------- 2. ACCOUNTS ---------------- */
+  async function renderAccounts() {
+    const res = await api('accounts');
+    state.accounts = res.accounts;
+    const total = res.accounts.reduce((s, a) => s + Number(a.current_balance), 0);
+
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div><strong>Total Liquid Balance:</strong> <span style="color:var(--primary);font-size:18px;font-weight:700">${fmtRs(total)}</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-transfer-acc">⇄ Transfer Between Accounts</button>
+          <button class="btn btn-primary" id="btn-add-acc">+ Add Account</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Cash, Bank &amp; Mobile Wallet Accounts</span></div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead>
+              <tr><th>Account Name</th><th>Type</th><th>Account / IBAN #</th><th class="text-right">Opening</th><th class="text-right">Current Balance</th><th class="text-right">Action</th></tr>
+            </thead>
+            <tbody>
+              ${res.accounts
+                .map(
+                  (a) => `<tr>
+                    <td><strong>${esc(a.name)}</strong><div class="party-meta">${esc(a.notes)}</div></td>
+                    <td><span class="badge badge-teal">${esc(a.account_type)}</span></td>
+                    <td>${esc(a.account_no || '-')}</td>
+                    <td class="text-right">${fmtRs(a.opening_balance)}</td>
+                    <td class="text-right"><strong>${fmtRs(a.current_balance)}</strong></td>
+                    <td class="text-right"><button class="btn btn-outline btn-sm" data-edit-acc="${a.id}">Edit</button></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Account Transfers History</span></div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Date</th><th>From Account</th><th>To Account</th><th>Notes</th><th class="text-right">Amount</th></tr></thead>
+            <tbody>
+              ${res.transfers
+                .map(
+                  (t) => `<tr><td>${esc(t.transfer_date)}</td><td>${esc(t.from_name)}</td><td>${esc(t.to_name)}</td><td>${esc(t.notes || '-')}</td><td class="text-right"><strong>${fmtRs(t.amount)}</strong></td></tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btn-add-acc').addEventListener('click', () => openAccountModal());
+    document.getElementById('btn-transfer-acc').addEventListener('click', () => openTransferModal());
+    $content.querySelectorAll('[data-edit-acc]').forEach((b) =>
+      b.addEventListener('click', () => openAccountModal(state.accounts.find((x) => x.id === Number(b.dataset.editAcc))))
+    );
+  }
+
+  /* ---------------- 3. PARTIES & LEDGERS ---------------- */
+  async function renderParties() {
+    const params = state.partyTab === 'All' ? {} : { type: state.partyTab };
+    const res = await api('parties', { params });
+    state.parties = res.parties;
+
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div class="tabs">
+          <button class="tab-btn ${state.partyTab === 'All' ? 'active' : ''}" data-ptab="All">All Parties</button>
+          <button class="tab-btn ${state.partyTab === 'Customer' ? 'active' : ''}" data-ptab="Customer">Customers</button>
+          <button class="tab-btn ${state.partyTab === 'Supplier' ? 'active' : ''}" data-ptab="Supplier">Suppliers</button>
+        </div>
+        <button class="btn btn-primary" id="btn-add-party">+ Add Customer / Supplier</button>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead>
+              <tr>
+                <th>Party Name</th>
+                <th>Type</th>
+                <th>City &amp; Phone</th>
+                <th class="text-right">Bills</th>
+                <th class="text-right">Returns</th>
+                <th class="text-right">Paid / Rec</th>
+                <th class="text-right">Balance</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${res.parties
+                .map(
+                  (p) => `<tr>
+                    <td><strong>${esc(p.name)}</strong></td>
+                    <td><span class="badge ${p.party_type === 'Customer' ? 'badge-teal' : 'badge-amber'}">${esc(p.party_type)}</span></td>
+                    <td>${esc(p.city)}<div class="party-meta">${esc(p.phone)}</div></td>
+                    <td class="text-right">${fmtRs(p.total_bills)}</td>
+                    <td class="text-right">${fmtRs(p.total_returns)}</td>
+                    <td class="text-right">${fmtRs(p.total_payments)}</td>
+                    <td class="text-right"><strong class="${p.current_balance > 0 ? 'amt-debit' : 'amt-credit'}">${fmtRs(p.current_balance)}</strong></td>
+                    <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-primary btn-sm" data-led="${p.id}">📒 Ledger</button>
+                      <button class="btn btn-outline btn-sm" data-edit-pt="${p.id}">Edit</button>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $content.querySelectorAll('[data-ptab]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.partyTab = b.dataset.ptab;
+        renderParties();
+      })
+    );
+    document.getElementById('btn-add-party').addEventListener('click', () => openPartyModal());
+    $content.querySelectorAll('[data-led]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.selectedPartyId = Number(b.dataset.led);
+        navigate('ledger', { partyId: state.selectedPartyId });
+      })
+    );
+    $content.querySelectorAll('[data-edit-pt]').forEach((b) =>
+      b.addEventListener('click', () => openPartyModal(state.parties.find((x) => x.id === Number(b.dataset.editPt))))
+    );
+  }
+
+  async function renderLedger(partyId) {
+    if (!partyId) return navigate('parties');
+    const data = await api('party_ledger', {
+      params: { party_id: partyId, from: state.ledgerFilter.from, to: state.ledgerFilter.to },
+    });
+    const p = data.party;
+    const isSup = p.party_type === 'Supplier';
+
+    $content.innerHTML = `
+      <div class="toolbar no-print">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-outline btn-sm" id="led-back">← Parties</button>
+          <input type="date" class="input" style="width:auto" id="led-from" value="${esc(state.ledgerFilter.from)}" />
+          <input type="date" class="input" style="width:auto" id="led-to" value="${esc(state.ledgerFilter.to)}" />
+          <button class="btn btn-outline btn-sm" id="led-apply">Filter</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline btn-sm" id="led-copy">📋 Copy WhatsApp</button>
+          <button class="btn btn-outline btn-sm" id="led-print">🖨️ Print Ledger</button>
+          <button class="btn btn-outline btn-sm" id="led-pay">${isSup ? '+ Pay Supplier' : '+ Recovery'}</button>
+          <button class="btn btn-primary btn-sm" id="led-bill">${isSup ? '+ Purchase Bill' : '+ Sale Bill'}</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">${esc(p.name)} <span class="badge ${isSup ? 'badge-amber' : 'badge-teal'}">${esc(p.party_type)}</span></div>
+            <div class="party-meta">${esc(p.city)} ${p.phone ? '• ' + esc(p.phone) : ''} ${p.address ? '• ' + esc(p.address) : ''}</div>
+          </div>
+          <div style="text-align:right">
+            <div class="kpi-label">${isSup ? 'Payable Balance' : 'Receivable Balance'}</div>
+            <div class="kpi-value" style="font-size:20px;color:${data.closing_balance > 0 ? 'var(--danger)' : 'var(--success)'}">${fmtRs(data.closing_balance)}</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead>
+              <tr><th>Date</th><th>Ref</th><th>Particulars</th><th class="text-right">Debit (Bill)</th><th class="text-right">Credit (Pay / Return)</th><th class="text-right">Balance</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>-</td><td>OPENING</td><td>Brought Forward / Opening Balance</td>
+                <td class="text-right">-</td><td class="text-right">-</td>
+                <td class="text-right"><strong>${fmtRs(data.brought_forward)}</strong></td>
+              </tr>
+              ${data.entries
+                .map(
+                  (e) => `<tr>
+                    <td>${esc(e.tx_date)}</td>
+                    <td><span class="badge ${e.type === 'bill' ? 'badge-teal' : e.type === 'return' ? 'badge-amber' : 'badge-green'}">${esc(e.ref)}</span></td>
+                    <td>${esc(e.particulars || '')}${e.notes ? `<div class="party-meta">${esc(e.notes)}</div>` : ''}</td>
+                    <td class="text-right amt-debit">${e.debit > 0 ? fmtRs(e.debit) : '-'}</td>
+                    <td class="text-right amt-credit">${e.credit > 0 ? fmtRs(e.credit) : '-'}</td>
+                    <td class="text-right"><strong>${fmtRs(e.balance)}</strong></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('led-back').addEventListener('click', () => navigate('parties'));
+    document.getElementById('led-apply').addEventListener('click', () => {
+      state.ledgerFilter.from = document.getElementById('led-from').value;
+      state.ledgerFilter.to = document.getElementById('led-to').value;
+      renderLedger(partyId);
+    });
+    document.getElementById('led-print').addEventListener('click', () => window.print());
+    document.getElementById('led-pay').addEventListener('click', () => openPaymentModal(isSup ? 'SupplierPayment' : 'Recovery', partyId));
+    document.getElementById('led-bill').addEventListener('click', () => navigate('new_bill', { billType: isSup ? 'Purchase' : 'Sale', partyId }));
+    document.getElementById('led-copy').addEventListener('click', async () => {
+      const txt = `*Style Molded Furniture - ${p.party_type} Ledger*\nParty: ${p.name}\nTotal Bills: ${fmtRs(data.total_debit)}\nTotal Paid/Returned: ${fmtRs(data.total_credit)}\n*Balance: ${fmtRs(data.closing_balance)}*`;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Copied for WhatsApp!');
+      } catch {
+        showToast('Copy failed');
+      }
+    });
+  }
+
+  /* ---------------- 4. BILLS & RETURNS ---------------- */
+  async function renderBills() {
+    const params = state.billTab === 'All' ? {} : { type: state.billTab };
+    const res = await api('bills', { params });
+
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div class="tabs">
+          <button class="tab-btn ${state.billTab === 'All' ? 'active' : ''}" data-btab="All">All Bills</button>
+          <button class="tab-btn ${state.billTab === 'Sale' ? 'active' : ''}" data-btab="Sale">Sales Bills</button>
+          <button class="tab-btn ${state.billTab === 'Purchase' ? 'active' : ''}" data-btab="Purchase">Purchase Bills</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-new-purchase">+ Purchase Bill</button>
+          <button class="btn btn-primary" id="btn-new-sale">+ Sale Bill</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead>
+              <tr><th>Bill #</th><th>Type</th><th>Date</th><th>Party</th><th>Items</th><th class="text-right">Total</th><th class="text-right">Returns</th><th class="text-right">Actions</th></tr>
+            </thead>
+            <tbody>
+              ${res.bills
+                .map(
+                  (b) => `<tr>
+                    <td><strong>${esc(b.bill_no)}</strong></td>
+                    <td><span class="badge ${b.bill_type === 'Sale' ? 'badge-teal' : 'badge-amber'}">${esc(b.bill_type)}</span></td>
+                    <td>${esc(b.bill_date)}</td>
+                    <td><strong>${esc(b.party_name)}</strong><div class="party-meta">${esc(b.party_city)}</div></td>
+                    <td>${b.items.map((it) => `${esc(it.product_name)} × <strong>${it.qty}</strong>`).join('<br>')}</td>
+                    <td class="text-right"><strong>${fmtRs(b.total_amount)}</strong></td>
+                    <td class="text-right">${b.returned_amount > 0 ? `<span class="badge badge-red">-${fmtRs(b.returned_amount)}</span>` : '-'}</td>
+                    <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-outline btn-sm" data-print-bill="${b.id}">🖨️ Print</button>
+                      <button class="btn btn-outline btn-sm" data-ret-bill="${b.id}">↩ Return</button>
+                      <button class="btn btn-danger btn-sm" data-del-bill="${b.id}">Del</button>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $content.querySelectorAll('[data-btab]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.billTab = b.dataset.btab;
+        renderBills();
+      })
+    );
+    document.getElementById('btn-new-sale').addEventListener('click', () => navigate('new_bill', { billType: 'Sale' }));
+    document.getElementById('btn-new-purchase').addEventListener('click', () => navigate('new_bill', { billType: 'Purchase' }));
+
+    $content.querySelectorAll('[data-print-bill]').forEach((btn) =>
+      btn.addEventListener('click', () => printBill(res.bills.find((x) => x.id === Number(btn.dataset.printBill))))
+    );
+    $content.querySelectorAll('[data-ret-bill]').forEach((btn) =>
+      btn.addEventListener('click', () => openReturnModal(res.bills.find((x) => x.id === Number(btn.dataset.retBill))))
+    );
+    $content.querySelectorAll('[data-del-bill]').forEach((btn) =>
+      btn.addEventListener('click', async () => {
+        if (!confirm('Delete this bill and reverse stock?')) return;
+        await api('delete_bill', { method: 'POST', body: { id: Number(btn.dataset.delBill) } });
+        showToast('Bill deleted');
+        renderBills();
+      })
+    );
+  }
+
+  function printBill(b) {
+    if (!b) return;
+    const netAfterReturn = Number(b.total_amount) - Number(b.returned_amount || 0);
+    $printArea.innerHTML = `
+      <div class="invoice-box">
+        <div class="inv-head">
+          <div>
+            <h1>STYLE MOLDED FURNITURE</h1>
+            <div>Plastic Chairs Manufacturing &amp; Wholesale</div>
+          </div>
+          <div style="text-align:right">
+            <h2 style="font-size:18px">${b.bill_type === 'Sale' ? 'SALES INVOICE' : 'PURCHASE BILL'}</h2>
+            <div><strong>${esc(b.bill_no)}</strong></div>
+            <div>Date: ${esc(b.bill_date)}</div>
+          </div>
+        </div>
+        <div class="inv-meta">
+          <div>
+            <strong>${b.bill_type === 'Sale' ? 'Bill To (Customer):' : 'Supplier:'}</strong><br />
+            ${esc(b.party_name)}<br />
+            ${esc(b.party_address || b.party_city || '')}<br />
+            ${esc(b.party_phone || '')}
+          </div>
+          <div style="text-align:right">
+            ${b.notes ? `<strong>Notes / Bilty:</strong><br />${esc(b.notes)}` : ''}
+          </div>
+        </div>
+        <table class="inv-table">
+          <thead>
+            <tr><th>#</th><th>SKU</th><th>Item Description</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th></tr>
+          </thead>
+          <tbody>
+            ${b.items
+              .map(
+                (it, i) => `<tr>
+                  <td>${i + 1}</td><td>${esc(it.sku)}</td><td>${esc(it.product_name)} (${esc(it.color)})</td>
+                  <td class="text-right">${it.qty}</td><td class="text-right">${fmtRs(it.unit_price)}</td><td class="text-right">${fmtRs(it.line_total)}</td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+        <div class="inv-totals">
+          <div><span>Subtotal:</span><span>${fmtRs(b.subtotal)}</span></div>
+          <div><span>Discount:</span><span>-${fmtRs(b.discount)}</span></div>
+          <div><span>Bill Total:</span><span>${fmtRs(b.total_amount)}</span></div>
+          ${b.returned_amount > 0 ? `<div style="color:#dc2626"><span>Returns:</span><span>-${fmtRs(b.returned_amount)}</span></div>` : ''}
+          <div class="grand"><span>Net Payable:</span><span>${fmtRs(netAfterReturn)}</span></div>
+        </div>
+        <div class="inv-sigs">
+          <div>Receiver Signature</div>
+          <div>Authorized Signature</div>
+        </div>
+      </div>
+    `;
+    document.body.classList.add('printing-invoice');
+    window.print();
+    setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
+  }
+
+  /* ---------------- 5. RECOVERIES & PAYMENTS ---------------- */
+  async function renderPayments() {
+    const res = await api('payments');
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-sup-pay">+ Pay Supplier</button>
+          <button class="btn btn-primary" id="btn-cust-rec">+ Customer Recovery</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Account</th><th>Ref / Notes</th><th class="text-right">Amount</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${res.payments
+                .map(
+                  (p) => `<tr>
+                    <td>${esc(p.payment_date)}</td>
+                    <td><span class="badge ${p.payment_type === 'Recovery' ? 'badge-green' : 'badge-amber'}">${esc(p.payment_type)}</span></td>
+                    <td><strong>${esc(p.party_name)}</strong></td>
+                    <td>${esc(p.account_name)}</td>
+                    <td>${esc(p.reference_no || '-')}${p.notes ? `<div class="party-meta">${esc(p.notes)}</div>` : ''}</td>
+                    <td class="text-right"><strong>${fmtRs(p.amount)}</strong></td>
+                    <td class="text-right"><button class="btn btn-danger btn-sm" data-del-pay="${p.id}">Del</button></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-cust-rec').addEventListener('click', () => openPaymentModal('Recovery'));
+    document.getElementById('btn-sup-pay').addEventListener('click', () => openPaymentModal('SupplierPayment'));
+    $content.querySelectorAll('[data-del-pay]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete this payment entry?')) return;
+        await api('delete_payment', { method: 'POST', body: { id: Number(b.dataset.delPay) } });
+        showToast('Payment deleted');
+        renderPayments();
+      })
+    );
+  }
+
+  /* ---------------- 6. PRODUCTS & CATEGORIES ---------------- */
+  async function renderProducts() {
+    const [prRes, catRes] = await Promise.all([api('products'), api('categories')]);
+    state.products = prRes.products;
+    state.categories = catRes.categories;
+
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div class="tabs">
+          <button class="tab-btn ${state.prodTab === 'products' ? 'active' : ''}" data-pt="products">Products (${state.products.length})</button>
+          <button class="tab-btn ${state.prodTab === 'categories' ? 'active' : ''}" data-pt="categories">Categories (${state.categories.length})</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-add-cat">+ Add Category</button>
+          <button class="btn btn-primary" id="btn-add-prod">+ Add Product</button>
+        </div>
+      </div>
+
+      ${
+        state.prodTab === 'products'
+          ? `<div class="card"><div class="table-wrap"><table class="dt-table">
+              <thead><tr><th>SKU</th><th>Product Name</th><th>Category</th><th>Color</th><th class="text-right">Cost</th><th class="text-right">Sale Rate</th><th class="text-right">Stock</th><th class="text-right">Actions</th></tr></thead>
+              <tbody>
+                ${state.products
+                  .map(
+                    (p) => `<tr>
+                      <td><strong>${esc(p.sku)}</strong></td>
+                      <td>${esc(p.name)}</td>
+                      <td><span class="badge badge-slate">${esc(p.category_name)}</span></td>
+                      <td>${esc(p.color)}</td>
+                      <td class="text-right">${fmtRs(p.purchase_price)}</td>
+                      <td class="text-right"><strong>${fmtRs(p.unit_price)}</strong></td>
+                      <td class="text-right"><span class="badge ${p.stock_qty <= p.min_stock ? 'badge-red' : 'badge-teal'}">${p.stock_qty} pcs</span></td>
+                      <td class="text-right" style="white-space:nowrap">
+                        <button class="btn btn-outline btn-sm" data-stk="${p.id}">+ Stock</button>
+                        <button class="btn btn-outline btn-sm" data-edit-pr="${p.id}">Edit</button>
+                      </td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table></div></div>`
+          : `<div class="card"><div class="table-wrap"><table class="dt-table">
+              <thead><tr><th>Category Name</th><th>Description</th><th class="text-right">Products</th><th class="text-right">Actions</th></tr></thead>
+              <tbody>
+                ${state.categories
+                  .map(
+                    (c) => `<tr>
+                      <td><strong>${esc(c.name)}</strong></td>
+                      <td>${esc(c.description || '-')}</td>
+                      <td class="text-right">${c.product_count}</td>
+                      <td class="text-right">
+                        <button class="btn btn-outline btn-sm" data-edit-cat="${c.id}">Edit</button>
+                        <button class="btn btn-danger btn-sm" data-del-cat="${c.id}">Del</button>
+                      </td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table></div></div>`
+      }
+    `;
+
+    $content.querySelectorAll('[data-pt]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.prodTab = b.dataset.pt;
+        renderProducts();
+      })
+    );
+    document.getElementById('btn-add-cat').addEventListener('click', () => openCategoryModal());
+    document.getElementById('btn-add-prod').addEventListener('click', () => openProductModal());
+    $content.querySelectorAll('[data-stk]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const q = parseInt(prompt('Add produced/received stock quantity:', '50') || '0', 10);
+        if (q !== 0) {
+          await api('adjust_stock', { method: 'POST', body: { id: Number(b.dataset.stk), delta: q } });
+          showToast('Stock updated');
+          renderProducts();
+        }
+      })
+    );
+    $content.querySelectorAll('[data-edit-pr]').forEach((b) =>
+      b.addEventListener('click', () => openProductModal(state.products.find((x) => x.id === Number(b.dataset.editPr))))
+    );
+    $content.querySelectorAll('[data-edit-cat]').forEach((b) =>
+      b.addEventListener('click', () => openCategoryModal(state.categories.find((x) => x.id === Number(b.dataset.editCat))))
+    );
+    $content.querySelectorAll('[data-del-cat]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete this category?')) return;
+        await api('delete_category', { method: 'POST', body: { id: Number(b.dataset.delCat) } });
+        showToast('Category deleted');
+        renderProducts();
+      })
+    );
+  }
+
+  /* ---------------- 7. EXPENSE ACCOUNTS ---------------- */
+  async function renderExpenses() {
+    const res = await api('expenses');
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-add-exp-acc">+ Add Expense Account</button>
+          <button class="btn btn-primary" id="btn-add-exp">+ Record Expense</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Expense Accounts Summary</span></div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Expense Account</th><th>Description</th><th class="text-right">Total Spent</th></tr></thead>
+            <tbody>
+              ${res.expense_accounts
+                .map((ea) => `<tr><td><strong>${esc(ea.name)}</strong></td><td>${esc(ea.description || '-')}</td><td class="text-right amt-debit">${fmtRs(ea.total_spent)}</td></tr>`)
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">Expense Entries</span></div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Date</th><th>Expense Account</th><th>Paid From</th><th>Description</th><th class="text-right">Amount</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${res.expenses
+                .map(
+                  (e) => `<tr>
+                    <td>${esc(e.expense_date)}</td>
+                    <td><span class="badge badge-slate">${esc(e.expense_account_name)}</span></td>
+                    <td>${esc(e.account_name)}</td>
+                    <td>${esc(e.description)}</td>
+                    <td class="text-right amt-debit">${fmtRs(e.amount)}</td>
+                    <td class="text-right"><button class="btn btn-danger btn-sm" data-del-exp="${e.id}">Del</button></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-add-exp-acc').addEventListener('click', () => openExpenseAccountModal());
+    document.getElementById('btn-add-exp').addEventListener('click', () => openExpenseModal(res.expense_accounts));
+    $content.querySelectorAll('[data-del-exp]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete expense?')) return;
+        await api('delete_expense', { method: 'POST', body: { id: Number(b.dataset.delExp) } });
+        showToast('Expense deleted');
+        renderExpenses();
+      })
+    );
+  }
+
+  /* ---------------- 8. STAFF & SALARIES ---------------- */
+  async function renderStaff() {
+    const res = await api('staff');
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div></div>
+        <button class="btn btn-primary" id="btn-add-staff">+ Add Staff Member</button>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Name</th><th>Designation</th><th>Phone</th><th class="text-right">Monthly Salary</th><th class="text-right">Paid / Adv</th><th class="text-right">Payable Bal</th><th class="text-right">Actions</th></tr></thead>
+            <tbody>
+              ${res.staff
+                .map(
+                  (s) => `<tr>
+                    <td><strong>${esc(s.name)}</strong></td>
+                    <td>${esc(s.designation)}</td>
+                    <td>${esc(s.phone)}</td>
+                    <td class="text-right">${fmtRs(s.monthly_salary)}</td>
+                    <td class="text-right">${fmtRs(s.total_paid)}</td>
+                    <td class="text-right"><strong class="${s.balance > 0 ? 'amt-debit' : 'amt-credit'}">${fmtRs(s.balance)}</strong></td>
+                    <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-primary btn-sm" data-st-led="${s.id}">📒 Ledger</button>
+                      <button class="btn btn-outline btn-sm" data-st-pay="${s.id}">💵 Pay/Adv</button>
+                      <button class="btn btn-outline btn-sm" data-st-edit="${s.id}">Edit</button>
+                    </td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-add-staff').addEventListener('click', () => openStaffModal());
+    $content.querySelectorAll('[data-st-led]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.selectedStaffId = Number(b.dataset.stLed);
+        navigate('staff_ledger', { staffId: state.selectedStaffId });
+      })
+    );
+    $content.querySelectorAll('[data-st-pay]').forEach((b) =>
+      b.addEventListener('click', () => openStaffTxModal(Number(b.dataset.stPay)))
+    );
+    $content.querySelectorAll('[data-st-edit]').forEach((b) =>
+      b.addEventListener('click', () => openStaffModal(res.staff.find((x) => x.id === Number(b.dataset.stEdit))))
+    );
+  }
+
+  async function renderStaffLedger(staffId) {
+    if (!staffId) return navigate('staff');
+    const data = await api('staff_ledger', { params: { staff_id: staffId } });
+    const s = data.staff;
+    $content.innerHTML = `
+      <div class="toolbar no-print">
+        <button class="btn btn-outline btn-sm" id="st-back">← All Staff</button>
+        <button class="btn btn-primary btn-sm" id="st-add-tx">+ Post Salary / Pay / Advance</button>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div><div class="card-title">${esc(s.name)} — ${esc(s.designation)}</div><div class="party-meta">Monthly Salary: ${fmtRs(s.monthly_salary)}</div></div>
+          <div style="text-align:right"><div class="kpi-label">Salary Balance</div><div class="kpi-value">${fmtRs(data.closing_balance)}</div></div>
+        </div>
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Date</th><th>Type</th><th>Account</th><th>Notes</th><th class="text-right">Credit (Salary)</th><th class="text-right">Debit (Paid/Adv)</th><th class="text-right">Balance</th></tr></thead>
+            <tbody>
+              ${data.entries
+                .map(
+                  (e) => `<tr>
+                    <td>${esc(e.tx_date)}</td>
+                    <td><span class="badge ${e.tx_type === 'SalaryAccrual' ? 'badge-teal' : 'badge-amber'}">${esc(e.tx_type)}</span></td>
+                    <td>${esc(e.account_name || '-')}</td>
+                    <td>${esc(e.notes || '-')}</td>
+                    <td class="text-right amt-credit">${e.credit > 0 ? fmtRs(e.credit) : '-'}</td>
+                    <td class="text-right amt-debit">${e.debit > 0 ? fmtRs(e.debit) : '-'}</td>
+                    <td class="text-right"><strong>${fmtRs(e.balance)}</strong></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.getElementById('st-back').addEventListener('click', () => navigate('staff'));
+    document.getElementById('st-add-tx').addEventListener('click', () => openStaffTxModal(staffId));
+  }
+
+  /* ---------------- 9. USERS & ROLES ---------------- */
+  async function renderUsers() {
+    const res = await api('users');
+    $content.innerHTML = `
+      <div class="toolbar">
+        <div></div>
+        <button class="btn btn-primary" id="btn-add-user">+ Add User</button>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table class="dt-table">
+            <thead><tr><th>Username</th><th>Full Name</th><th>Role</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${res.users
+                .map(
+                  (u) => `<tr>
+                    <td><strong>${esc(u.username)}</strong></td>
+                    <td>${esc(u.full_name)}</td>
+                    <td><span class="badge badge-teal">${esc(u.role)}</span></td>
+                    <td><span class="badge ${u.is_active ? 'badge-green' : 'badge-red'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
+                    <td class="text-right"><button class="btn btn-outline btn-sm" data-edit-u="${u.id}">Edit</button></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-add-user').addEventListener('click', () => openUserModal());
+    $content.querySelectorAll('[data-edit-u]').forEach((b) =>
+      b.addEventListener('click', () => openUserModal(res.users.find((x) => x.id === Number(b.dataset.editU))))
+    );
+  }
+
+  /* ---------------- MODALS ---------------- */
+  function openAccountModal(acc = null) {
+    openModal(
+      acc ? 'Edit Account' : 'Add Account',
+      `<form id="acc-form" class="form-grid">
+        <div class="form-group full"><label>Account Name *</label><input class="input" name="name" required value="${esc(acc?.name || '')}" placeholder="e.g. Meezan Bank" /></div>
+        <div class="form-group"><label>Type</label><select name="account_type"><option ${acc?.account_type==='Cash'?'selected':''}>Cash</option><option ${acc?.account_type==='Bank'?'selected':''}>Bank</option><option ${acc?.account_type==='Mobile Wallet'?'selected':''}>Mobile Wallet</option></select></div>
+        <div class="form-group"><label>Account / IBAN #</label><input class="input" name="account_no" value="${esc(acc?.account_no || '')}" /></div>
+        <div class="form-group"><label>Opening Balance</label><input class="input" type="number" name="opening_balance" value="${acc ? acc.opening_balance : 0}" /></div>
+        <div class="form-group"><label>Notes</label><input class="input" name="notes" value="${esc(acc?.notes || '')}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Account</button></div>
+      </form>`
+    );
+    document.getElementById('acc-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (acc) fd.id = acc.id;
+      await api('save_account', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Account saved');
+      renderAccounts();
+    });
+  }
+
+  async function openTransferModal() {
+    await ensureLookups();
+    openModal(
+      'Transfer Between Accounts',
+      `<form id="tr-form" class="form-grid">
+        <div class="form-group"><label>From Account *</label><select name="from_account_id" required>${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>To Account *</label><select name="to_account_id" required>${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>Date</label><input class="input" type="date" name="transfer_date" value="${todayStr()}" required /></div>
+        <div class="form-group"><label>Amount *</label><input class="input" type="number" min="1" name="amount" required /></div>
+        <div class="form-group full"><label>Notes</label><input class="input" name="notes" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Transfer</button></div>
+      </form>`
+    );
+    document.getElementById('tr-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('transfer_account', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
+      closeModal();
+      showToast('Transfer completed');
+      renderAccounts();
+    });
+  }
+
+  function openPartyModal(pt = null) {
+    openModal(
+      pt ? 'Edit Party' : 'Add Customer / Supplier',
+      `<form id="pt-form" class="form-grid">
+        <div class="form-group"><label>Party Type *</label><select name="party_type"><option ${pt?.party_type==='Customer'?'selected':''}>Customer</option><option ${pt?.party_type==='Supplier'?'selected':''}>Supplier</option></select></div>
+        <div class="form-group"><label>Party Name *</label><input class="input" name="name" required value="${esc(pt?.name || '')}" /></div>
+        <div class="form-group"><label>City</label><input class="input" name="city" value="${esc(pt?.city || '')}" /></div>
+        <div class="form-group"><label>Phone</label><input class="input" name="phone" value="${esc(pt?.phone || '')}" /></div>
+        <div class="form-group"><label>Opening Balance</label><input class="input" type="number" name="opening_balance" value="${pt ? pt.opening_balance : 0}" /></div>
+        <div class="form-group"><label>Address</label><input class="input" name="address" value="${esc(pt?.address || '')}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Party</button></div>
+      </form>`
+    );
+    document.getElementById('pt-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (pt) fd.id = pt.id;
+      await api('save_party', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Party saved');
+      if (state.view === 'parties') renderParties();
+    });
+  }
+
+  function createSearchSelect(container, { placeholder = 'Search...', items = [], getLabel, getSub, value = null, onSelect, onEmptyEnter }) {
+    container.innerHTML = `<div class="ss-wrap"><input type="text" class="input ss-input" placeholder="${esc(placeholder)}" autocomplete="off" /><div class="ss-dropdown hidden"></div></div>`;
+    const $inp = container.querySelector('.ss-input');
+    const $dd = container.querySelector('.ss-dropdown');
+    let selected = items.find((x) => x.id === value) || null;
+    let activeIdx = 0;
+    let currentMatches = [];
+    if (selected) $inp.value = getLabel(selected);
+
+    const pick = (item) => {
+      selected = item || null;
+      $inp.value = selected ? getLabel(selected) : '';
+      $dd.classList.add('hidden');
+      if (onSelect) onSelect(selected);
+    };
+
+    const highlight = () => {
+      const opts = $dd.querySelectorAll('.ss-opt');
+      opts.forEach((el, i) => {
+        el.classList.toggle('active', i === activeIdx);
+        if (i === activeIdx) el.scrollIntoView({ block: 'nearest' });
+      });
+    };
+
+    const renderList = (q = '') => {
+      const s = q.trim().toLowerCase();
+      currentMatches = items
+        .filter((it) => getLabel(it).toLowerCase().includes(s) || (getSub && getSub(it).toLowerCase().includes(s)))
+        .slice(0, 25);
+      activeIdx = 0;
+      $dd.innerHTML = currentMatches.length
+        ? currentMatches
+            .map(
+              (it, i) => `<div class="ss-opt ${i === 0 ? 'active' : ''}" data-id="${it.id}"><span>${esc(getLabel(it))}</span>${getSub ? `<small>${esc(getSub(it))}</small>` : ''}</div>`
+            )
+            .join('')
+        : '<div class="ss-empty">No matching results</div>';
+      $dd.querySelectorAll('.ss-opt').forEach((opt) => {
+        opt.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          pick(items.find((x) => x.id === Number(opt.dataset.id)) || null);
+        });
+      });
+    };
+
+    $inp.addEventListener('focus', () => {
+      renderList($inp.value === (selected ? getLabel(selected) : '') ? '' : $inp.value);
+      $dd.classList.remove('hidden');
+    });
+    $inp.addEventListener('input', () => {
+      renderList($inp.value);
+      $dd.classList.remove('hidden');
+    });
+    $inp.addEventListener('keydown', (e) => {
+      const isOpen = !$dd.classList.contains('hidden');
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!isOpen) { renderList(''); $dd.classList.remove('hidden'); }
+        else if (currentMatches.length) { activeIdx = (activeIdx + 1) % currentMatches.length; highlight(); }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (isOpen && currentMatches.length) { activeIdx = (activeIdx - 1 + currentMatches.length) % currentMatches.length; highlight(); }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!$inp.value.trim() && onEmptyEnter) {
+          $dd.classList.add('hidden');
+          onEmptyEnter();
+          return;
+        }
+        if (isOpen && currentMatches.length > 0) {
+          pick(currentMatches[activeIdx] || currentMatches[0]);
+        } else if (selected && onSelect) {
+          $dd.classList.add('hidden');
+          onSelect(selected);
+        }
+      } else if (e.key === 'Escape') {
+        $dd.classList.add('hidden');
+      }
+    });
+    $inp.addEventListener('blur', () => setTimeout(() => $dd.classList.add('hidden'), 150));
+
+    return {
+      getSelected: () => selected,
+      focus: () => { $inp.focus(); $inp.select(); },
+      clear: () => {
+        selected = null;
+        $inp.value = '';
+      },
+    };
+  }
+
+  async function renderNewBill(opts = {}) {
+    await ensureLookups();
+    let billType = opts.billType === 'Purchase' ? 'Purchase' : 'Sale';
+    let selectedPartyId = opts.partyId || null;
+
+    const renderForm = () => {
+      const targetType = billType === 'Purchase' ? 'Supplier' : 'Customer';
+      const partyList = state.parties.filter((p) => p.party_type === targetType);
+      const preParty = partyList.find((p) => p.id === selectedPartyId) || null;
+
+      $content.innerHTML = `
+        <div class="toolbar no-print">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="btn btn-outline btn-sm" id="nb-back">← Back to Bills</button>
+            <div class="tabs">
+              <button class="tab-btn ${billType === 'Sale' ? 'active' : ''}" data-nbtype="Sale">Sales Bill</button>
+              <button class="tab-btn ${billType === 'Purchase' ? 'active' : ''}" data-nbtype="Purchase">Purchase Bill</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <label style="font-size:12.5px;font-weight:600;color:var(--muted)">Date:</label>
+            <input class="input" type="date" id="nb-date" value="${todayStr()}" style="width:auto" />
+          </div>
+        </div>
+
+      <div style="margin-bottom:10px;padding:7px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px;font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap">
+        <span>⌨️ <strong>Keyboard Mode:</strong></span>
+        <span><code>↑↓</code> + <code>Enter</code> Select</span>
+        <span><code>Enter</code> Next Field</span>
+        <span>Empty Item + <code>Enter</code> → Discount</span>
+        <span><code>F9</code> / <code>Ctrl+Enter</code> Save</span>
+        <span><code>F10</code> Save &amp; Print</span>
+        <span><code>Alt+T</code> Sale/Purchase</span>
+      </div>
+
+      <form id="nb-form" class="bill-builder-grid">
+          <div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">1. Select ${targetType} (Searchable)</span></div>
+              <div class="card-body">
+                <div id="nb-party-ss"></div>
+                <div id="nb-party-info" class="party-meta" style="margin-top:8px">
+                  ${preParty ? `${esc(preParty.city)} • ${esc(preParty.phone)} • Current Balance: <strong>${fmtRs(preParty.current_balance)}</strong>` : `Search ${targetType.toLowerCase()} by name, city, or phone...`}
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">2. Bill Items (Searchable Products)</span>
+                <button type="button" class="btn btn-outline btn-sm" id="nb-add-row">+ Empty Row</button>
+              </div>
+              <div class="card-body" style="padding-bottom:8px">
+                <div style="margin-bottom:12px">
+                  <div id="nb-quick-prod-ss"></div>
+                </div>
+                <div class="table-wrap" style="padding:0">
+                  <table class="plain-table">
+                    <thead>
+                      <tr>
+                        <th style="min-width:230px">Product (Search SKU / Name)</th>
+                        <th class="text-right">Stock</th>
+                        <th class="text-right" style="width:95px">Qty</th>
+                        <th class="text-right" style="width:120px">Rate (Rs.)</th>
+                        <th class="text-right">Total</th>
+                        <th style="width:40px"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="nb-rows"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="position:sticky;top:74px">
+            <div class="card-header"><span class="card-title">3. Bill Summary &amp; Payment</span></div>
+            <div class="card-body">
+              <div style="display:flex;justify-content:space-between;margin-bottom:10px;font-size:14px">
+                <span>Subtotal</span>
+                <strong id="nb-subtotal">Rs. 0</strong>
+              </div>
+              <div class="form-group" style="margin-bottom:10px">
+                <label>Discount (Rs.)</label>
+                <input class="input" type="number" min="0" id="nb-discount" value="0" />
+              </div>
+              <div style="display:flex;justify-content:space-between;padding:12px;background:var(--primary-soft);color:var(--primary-dark);border-radius:10px;margin-bottom:14px;font-size:17px">
+                <strong>Net Total</strong>
+                <strong id="nb-net">Rs. 0</strong>
+              </div>
+              <div class="form-group" style="margin-bottom:10px">
+                <label>${billType === 'Purchase' ? 'Paid Now (Rs.)' : 'Cash / Advance Received (Rs.)'}</label>
+                <input class="input" type="number" min="0" id="nb-paid" value="0" />
+              </div>
+              <div class="form-group" style="margin-bottom:10px">
+                <label>Account (if paid/received now)</label>
+                <select id="nb-account">${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
+              </div>
+              <div class="form-group" style="margin-bottom:14px">
+                <label>Notes / Bilty / Transport</label>
+                <input class="input" id="nb-notes" placeholder="Optional remarks..." />
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <button type="submit" class="btn btn-primary" style="width:100%;padding:11px">💾 Save Bill &amp; Update Ledger</button>
+                <button type="button" id="nb-save-print" class="btn btn-outline" style="width:100%;padding:10px">🖨️ Save &amp; Print Invoice</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      `;
+
+      const partySS = createSearchSelect(document.getElementById('nb-party-ss'), {
+        placeholder: `Search ${targetType} by name or city...`,
+        items: partyList,
+        getLabel: (p) => `${p.name} (${p.city || '-'})`,
+        getSub: (p) => `Bal: ${fmtRs(p.current_balance)}`,
+        value: selectedPartyId,
+        onSelect: (p) => {
+          selectedPartyId = p ? p.id : null;
+          document.getElementById('nb-party-info').innerHTML = p
+            ? `${esc(p.city)} • ${esc(p.phone)} • Current Balance: <strong>${fmtRs(p.current_balance)}</strong>`
+            : '';
+          if (p) setTimeout(() => quickSS.focus(), 20);
+        },
+      });
+
+      const $tbody = document.getElementById('nb-rows');
+      const recalc = () => {
+        let sub = 0;
+        $tbody.querySelectorAll('tr').forEach((tr) => {
+          const qty = Number(tr.querySelector('.nb-qty').value || 0);
+          const price = Number(tr.querySelector('.nb-price').value || 0);
+          const lt = qty * price;
+          tr.querySelector('.nb-lt').textContent = fmtRs(lt);
+          sub += lt;
+        });
+        const disc = Number(document.getElementById('nb-discount').value || 0);
+        document.getElementById('nb-subtotal').textContent = fmtRs(sub);
+        document.getElementById('nb-net').textContent = fmtRs(Math.max(0, sub - disc));
+      };
+
+      const addRow = (prod = null, qtyVal = 10, focusQty = false) => {
+        const tr = document.createElement('tr');
+        const rate = prod ? (billType === 'Purchase' ? prod.purchase_price : prod.unit_price) : 0;
+        tr.innerHTML = `
+          <td><div class="nb-row-prod"></div></td>
+          <td class="text-right nb-stk">${prod ? prod.stock_qty + ' pcs' : '-'}</td>
+          <td><input type="number" class="input nb-qty text-right" min="1" value="${qtyVal}" required /></td>
+          <td><input type="number" class="input nb-price text-right" min="0" value="${rate}" required /></td>
+          <td class="text-right"><strong class="nb-lt">${fmtRs(qtyVal * rate)}</strong></td>
+          <td class="text-right"><button type="button" class="icon-btn nb-del" tabindex="-1">✕</button></td>
+        `;
+        const $qty = tr.querySelector('.nb-qty');
+        const $price = tr.querySelector('.nb-price');
+        const prodSS = createSearchSelect(tr.querySelector('.nb-row-prod'), {
+          placeholder: 'Search SKU or product...',
+          items: state.products,
+          getLabel: (pr) => `${pr.sku} — ${pr.name}`,
+          getSub: (pr) => `Stk: ${pr.stock_qty} | ${fmtRs(billType === 'Purchase' ? pr.purchase_price : pr.unit_price)}`,
+          value: prod ? prod.id : null,
+          onSelect: (pr) => {
+            if (pr) {
+              tr.querySelector('.nb-stk').textContent = pr.stock_qty + ' pcs';
+              $price.value = billType === 'Purchase' ? pr.purchase_price : pr.unit_price;
+              recalc();
+              $qty.focus();
+              $qty.select();
+            }
+          },
+        });
+        tr._getProduct = () => prodSS.getSelected();
+        $qty.addEventListener('input', recalc);
+        $price.addEventListener('input', recalc);
+        $qty.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); $price.focus(); $price.select(); }
+        });
+        $price.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); quickSS.focus(); }
+        });
+        tr.querySelector('.nb-del').addEventListener('click', () => {
+          if ($tbody.children.length > 1) {
+            tr.remove();
+            recalc();
+          }
+        });
+        $tbody.appendChild(tr);
+        recalc();
+        if (focusQty) {
+          $qty.focus();
+          $qty.select();
+        }
+      };
+
+      // Quick-add searchable product bar
+      const quickSS = createSearchSelect(document.getElementById('nb-quick-prod-ss'), {
+        placeholder: '⚡ Quick Add Product: type SKU or chair name (or press Enter when empty → Discount)...',
+        items: state.products,
+        getLabel: (pr) => `${pr.sku} — ${pr.name} (${pr.color})`,
+        getSub: (pr) => `Stk: ${pr.stock_qty} | ${fmtRs(billType === 'Purchase' ? pr.purchase_price : pr.unit_price)}`,
+        onSelect: (pr) => {
+          if (!pr) return;
+          const first = $tbody.querySelector('tr');
+          if ($tbody.children.length === 1 && first && !first._getProduct()) {
+            first.remove();
+          }
+          quickSS.clear();
+          addRow(pr, 10, true);
+        },
+        onEmptyEnter: () => {
+          const disc = document.getElementById('nb-discount');
+          disc.focus();
+          disc.select();
+        },
+      });
+
+      addRow();
+      document.getElementById('nb-add-row').addEventListener('click', () => addRow());
+      document.getElementById('nb-discount').addEventListener('input', recalc);
+      document.getElementById('nb-discount').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); const p = document.getElementById('nb-paid'); p.focus(); p.select(); }
+      });
+      document.getElementById('nb-paid').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); document.getElementById('nb-notes').focus(); }
+      });
+      document.getElementById('nb-notes').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submitBill(false); }
+      });
+      document.getElementById('nb-back').addEventListener('click', () => navigate('bills'));
+      $content.querySelectorAll('[data-nbtype]').forEach((b) =>
+        b.addEventListener('click', () => {
+          billType = b.dataset.nbtype;
+          selectedPartyId = null;
+          renderForm();
+        })
+      );
+
+      // Global keyboard shortcuts while on new_bill view
+      if (window._nbKeyHandler) document.removeEventListener('keydown', window._nbKeyHandler);
+      window._nbKeyHandler = (e) => {
+        if (state.view !== 'new_bill') {
+          document.removeEventListener('keydown', window._nbKeyHandler);
+          return;
+        }
+        if (e.key === 'F9' || (e.ctrlKey && !e.shiftKey && e.key === 'Enter')) {
+          e.preventDefault();
+          submitBill(false);
+        } else if (e.key === 'F10' || (e.ctrlKey && e.shiftKey && e.key === 'Enter')) {
+          e.preventDefault();
+          submitBill(true);
+        } else if (e.altKey && e.key.toLowerCase() === 't') {
+          e.preventDefault();
+          billType = billType === 'Sale' ? 'Purchase' : 'Sale';
+          selectedPartyId = null;
+          renderForm();
+        } else if (e.altKey && e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          partySS.focus();
+        } else if (e.altKey && e.key.toLowerCase() === 'i') {
+          e.preventDefault();
+          quickSS.focus();
+        } else if (e.altKey && e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          const d = document.getElementById('nb-discount');
+          d.focus(); d.select();
+        }
+      };
+      document.addEventListener('keydown', window._nbKeyHandler);
+
+      setTimeout(() => (preParty ? quickSS.focus() : partySS.focus()), 30);
+
+      const submitBill = async (andPrint = false) => {
+        const party = partySS.getSelected();
+        if (!party) {
+          showToast(`Please select a ${targetType}`);
+          return;
+        }
+        const items = [...$tbody.querySelectorAll('tr')]
+          .map((tr) => {
+            const pr = tr._getProduct();
+            return {
+              product_id: pr ? pr.id : 0,
+              qty: Number(tr.querySelector('.nb-qty').value || 0),
+              unit_price: Number(tr.querySelector('.nb-price').value || 0),
+            };
+          })
+          .filter((x) => x.product_id > 0 && x.qty > 0);
+
+        if (items.length === 0) {
+          showToast('Please add at least one product');
+          return;
+        }
+
+        const payload = {
+          bill_type: billType,
+          party_id: party.id,
+          bill_date: document.getElementById('nb-date').value,
+          discount: Number(document.getElementById('nb-discount').value || 0),
+          paid_amount: Number(document.getElementById('nb-paid').value || 0),
+          account_id: Number(document.getElementById('nb-account').value || 0),
+          notes: document.getElementById('nb-notes').value,
+          items,
+        };
+        const res = await api('create_bill', { method: 'POST', body: payload });
+        showToast(`${res.bill_no} saved!`);
+        if (andPrint) {
+          const billsRes = await api('bills', { params: { type: billType } });
+          const created = billsRes.bills.find((b) => b.id === res.id);
+          await navigate('bills');
+          if (created) printBill(created);
+        } else {
+          navigate('bills');
+        }
+      };
+
+      document.getElementById('nb-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        submitBill(false);
+      });
+      document.getElementById('nb-save-print').addEventListener('click', () => submitBill(true));
+    };
+
+    renderForm();
+  }
+
+  function openReturnModal(bill) {
+    if (!bill) return;
+    openModal(
+      `Return Items — ${bill.bill_no} (${bill.party_name})`,
+      `<form id="ret-form">
+        <div class="form-grid" style="margin-bottom:12px">
+          <div class="form-group"><label>Return Date</label><input class="input" type="date" name="return_date" value="${todayStr()}" required /></div>
+          <div class="form-group"><label>Reason / Notes</label><input class="input" name="notes" placeholder="e.g. Damaged / Returned" /></div>
+        </div>
+        <table class="plain-table">
+          <thead><tr><th>Product</th><th class="text-right">Billed Qty</th><th class="text-right">Rate</th><th class="text-right">Return Qty</th></tr></thead>
+          <tbody>
+            ${bill.items
+              .map(
+                (it) => `<tr class="ret-row" data-pid="${it.product_id}" data-price="${it.unit_price}">
+                  <td>${esc(it.product_name)}</td>
+                  <td class="text-right">${it.qty}</td>
+                  <td class="text-right">${fmtRs(it.unit_price)}</td>
+                  <td class="text-right" style="width:100px"><input type="number" class="input ret-qty" min="0" max="${it.qty}" value="0" /></td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+        <div class="modal-footer"><button type="submit" class="btn btn-primary">Process Return &amp; Update Ledger</button></div>
+      </form>`
+    );
+    document.getElementById('ret-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      const items = [...document.querySelectorAll('.ret-row')]
+        .map((r) => ({ product_id: Number(r.dataset.pid), unit_price: Number(r.dataset.price), qty: Number(r.querySelector('.ret-qty').value || 0) }))
+        .filter((x) => x.qty > 0);
+      await api('create_return', { method: 'POST', body: { bill_id: bill.id, ...fd, items } });
+      closeModal();
+      showToast('Return processed & stock/ledger updated');
+      renderBills();
+    });
+  }
+
+  async function openPaymentModal(paymentType = 'Recovery', prePartyId = null) {
+    await ensureLookups();
+    const targetType = paymentType === 'SupplierPayment' ? 'Supplier' : 'Customer';
+    const list = state.parties.filter((p) => p.party_type === targetType);
+    openModal(
+      paymentType === 'SupplierPayment' ? 'Pay Supplier' : 'Customer Recovery',
+      `<form id="pay-form" class="form-grid">
+        <input type="hidden" name="payment_type" value="${paymentType}" />
+        <div class="form-group full"><label>${targetType} *</label><select name="party_id" required><option value="">Select...</option>${list.map((p) => `<option value="${p.id}" ${prePartyId === p.id ? 'selected' : ''}>${esc(p.name)} (Bal: ${fmtRs(p.current_balance)})</option>`).join('')}</select></div>
+        <div class="form-group"><label>Account *</label><select name="account_id" required>${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>Date *</label><input class="input" type="date" name="payment_date" value="${todayStr()}" required /></div>
+        <div class="form-group"><label>Amount (Rs.) *</label><input class="input" type="number" min="1" name="amount" required /></div>
+        <div class="form-group"><label>Reference #</label><input class="input" name="reference_no" /></div>
+        <div class="form-group full"><label>Notes</label><input class="input" name="notes" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Payment</button></div>
+      </form>`
+    );
+    document.getElementById('pay-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('create_payment', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
+      closeModal();
+      showToast('Payment saved');
+      navigate(state.view, { partyId: state.selectedPartyId });
+    });
+  }
+
+  function openCategoryModal(cat = null) {
+    openModal(
+      cat ? 'Edit Category' : 'Add Category',
+      `<form id="cat-form" class="form-grid">
+        <div class="form-group full"><label>Category Name *</label><input class="input" name="name" required value="${esc(cat?.name || '')}" /></div>
+        <div class="form-group full"><label>Description</label><input class="input" name="description" value="${esc(cat?.description || '')}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Category</button></div>
+      </form>`
+    );
+    document.getElementById('cat-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (cat) fd.id = cat.id;
+      await api('save_category', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Category saved');
+      renderProducts();
+    });
+  }
+
+  async function openProductModal(pr = null) {
+    await ensureLookups();
+    openModal(
+      pr ? 'Edit Product' : 'Add Product',
+      `<form id="pr-form" class="form-grid">
+        <div class="form-group"><label>SKU *</label><input class="input" name="sku" required value="${esc(pr?.sku || '')}" /></div>
+        <div class="form-group"><label>Product Name *</label><input class="input" name="name" required value="${esc(pr?.name || '')}" /></div>
+        <div class="form-group"><label>Category *</label><select name="category_id" required>${state.categories.map((c) => `<option value="${c.id}" ${pr?.category_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>Color</label><input class="input" name="color" value="${esc(pr?.color || 'Assorted')}" /></div>
+        <div class="form-group"><label>Cost / Purchase Rate</label><input class="input" type="number" name="purchase_price" value="${pr ? pr.purchase_price : 900}" /></div>
+        <div class="form-group"><label>Sale Rate</label><input class="input" type="number" name="unit_price" value="${pr ? pr.unit_price : 1200}" /></div>
+        <div class="form-group"><label>Stock Qty</label><input class="input" type="number" name="stock_qty" value="${pr ? pr.stock_qty : 0}" /></div>
+        <div class="form-group"><label>Min Alert Qty</label><input class="input" type="number" name="min_stock" value="${pr ? pr.min_stock : 25}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Product</button></div>
+      </form>`
+    );
+    document.getElementById('pr-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (pr) fd.id = pr.id;
+      await api('save_product', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Product saved');
+      renderProducts();
+    });
+  }
+
+  function openExpenseAccountModal() {
+    openModal(
+      'Add Expense Account',
+      `<form id="ea-form" class="form-grid">
+        <div class="form-group full"><label>Expense Account Name *</label><input class="input" name="name" required placeholder="e.g. Generator Diesel" /></div>
+        <div class="form-group full"><label>Description</label><input class="input" name="description" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save</button></div>
+      </form>`
+    );
+    document.getElementById('ea-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('save_expense_account', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
+      closeModal();
+      showToast('Expense account added');
+      renderExpenses();
+    });
+  }
+
+  async function openExpenseModal(expAccounts) {
+    await ensureLookups();
+    openModal(
+      'Record Expense',
+      `<form id="exp-form" class="form-grid">
+        <div class="form-group"><label>Expense Account *</label><select name="expense_account_id" required>${expAccounts.map((ea) => `<option value="${ea.id}">${esc(ea.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>Paid From Account *</label><select name="account_id" required>${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>Date</label><input class="input" type="date" name="expense_date" value="${todayStr()}" required /></div>
+        <div class="form-group"><label>Amount (Rs.) *</label><input class="input" type="number" min="1" name="amount" required /></div>
+        <div class="form-group full"><label>Description *</label><input class="input" name="description" required /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Expense</button></div>
+      </form>`
+    );
+    document.getElementById('exp-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('create_expense', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
+      closeModal();
+      showToast('Expense recorded');
+      renderExpenses();
+    });
+  }
+
+  function openStaffModal(st = null) {
+    openModal(
+      st ? 'Edit Staff' : 'Add Staff Member',
+      `<form id="st-form" class="form-grid">
+        <div class="form-group"><label>Name *</label><input class="input" name="name" required value="${esc(st?.name || '')}" /></div>
+        <div class="form-group"><label>Designation</label><input class="input" name="designation" value="${esc(st?.designation || 'Machine Operator')}" /></div>
+        <div class="form-group"><label>Phone</label><input class="input" name="phone" value="${esc(st?.phone || '')}" /></div>
+        <div class="form-group"><label>Monthly Salary</label><input class="input" type="number" name="monthly_salary" value="${st ? st.monthly_salary : 30000}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Staff</button></div>
+      </form>`
+    );
+    document.getElementById('st-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (st) fd.id = st.id;
+      await api('save_staff', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Staff saved');
+      renderStaff();
+    });
+  }
+
+  async function openStaffTxModal(staffId) {
+    await ensureLookups();
+    openModal(
+      'Staff Salary / Advance Entry',
+      `<form id="stx-form" class="form-grid">
+        <input type="hidden" name="staff_id" value="${staffId}" />
+        <div class="form-group"><label>Transaction Type *</label><select name="tx_type"><option value="SalaryPaid">Salary Paid</option><option value="Advance">Advance</option><option value="SalaryAccrual">Post Monthly Salary (Accrual)</option></select></div>
+        <div class="form-group"><label>Account (for Paid/Advance)</label><select name="account_id">${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label>Date</label><input class="input" type="date" name="tx_date" value="${todayStr()}" required /></div>
+        <div class="form-group"><label>Amount (Rs.) *</label><input class="input" type="number" min="1" name="amount" required /></div>
+        <div class="form-group full"><label>Notes</label><input class="input" name="notes" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Entry</button></div>
+      </form>`
+    );
+    document.getElementById('stx-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('create_staff_tx', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
+      closeModal();
+      showToast('Staff entry saved');
+      navigate(state.view, { staffId: state.selectedStaffId });
+    });
+  }
+
+  function openUserModal(u = null) {
+    openModal(
+      u ? 'Edit User' : 'Add User',
+      `<form id="u-form" class="form-grid">
+        <div class="form-group"><label>Username *</label><input class="input" name="username" required value="${esc(u?.username || '')}" /></div>
+        <div class="form-group"><label>Full Name *</label><input class="input" name="full_name" required value="${esc(u?.full_name || '')}" /></div>
+        <div class="form-group"><label>Role *</label><select name="role"><option ${u?.role==='Admin'?'selected':''}>Admin</option><option ${u?.role==='Manager'?'selected':''}>Manager</option><option ${u?.role==='Accountant'?'selected':''}>Accountant</option><option ${u?.role==='Operator'?'selected':''}>Operator</option></select></div>
+        <div class="form-group"><label>Status</label><select name="is_active"><option value="1" ${!u || u.is_active ? 'selected' : ''}>Active</option><option value="0" ${u && !u.is_active ? 'selected' : ''}>Disabled</option></select></div>
+        <div class="form-group full"><label>Password ${u ? '(leave blank to keep current)' : '*'}</label><input class="input" type="password" name="password" ${u ? '' : 'required'} /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save User</button></div>
+      </form>`
+    );
+    document.getElementById('u-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (u) fd.id = u.id;
+      await api('save_user', { method: 'POST', body: fd });
+      closeModal();
+      showToast('User saved');
+      renderUsers();
+    });
+  }
+
+  window.addEventListener('popstate', () => {
+    if (!state.user) return;
+    const { view, extra } = getRouteFromUrl();
+    navigate(view, { ...extra, skipUrl: true });
+  });
+
+  // Global shortcut: Alt+N opens New Bill without mouse
+  document.addEventListener('keydown', (e) => {
+    if (state.user && e.altKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      navigate('new_bill', { billType: 'Sale' });
+    }
+  });
+
+  // Boot
+  api('me')
+    .then((res) => (res.user ? showApp(res.user) : showLogin()))
+    .catch(() => showLogin());
+})();
