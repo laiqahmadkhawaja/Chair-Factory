@@ -7,6 +7,7 @@
     prodTab: 'products',
     rmTab: 'entries',
     rawMaterialItems: [],
+    units: [],
     parties: [],
     products: [],
     categories: [],
@@ -875,13 +876,16 @@
   async function renderRawMaterial() {
     const res = await api('raw_materials');
     state.rawMaterialItems = res.items || [];
+    state.units = res.units || [];
     $content.innerHTML = `
       <div class="toolbar">
         <div class="tabs">
           <button class="tab-btn ${state.rmTab === 'entries' ? 'active' : ''}" data-rmtab="entries">Balances &amp; Entries</button>
           <button class="tab-btn ${state.rmTab === 'catalog' ? 'active' : ''}" data-rmtab="catalog">Saved Raw Materials (${state.rawMaterialItems.length})</button>
+          <button class="tab-btn ${state.rmTab === 'units' ? 'active' : ''}" data-rmtab="units">Units (1 Bag = ? KG) (${state.units.length})</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" id="btn-add-unit">+ Add Unit</button>
           <button class="btn btn-outline" id="btn-rm-catalog">+ Save Raw Material</button>
           <button class="btn btn-outline" id="btn-scrap-out">+ Scrap / Waste Out (KG)</button>
           <button class="btn btn-primary" id="btn-mat-in">+ Raw Material In (KG / Bags)</button>
@@ -889,7 +893,31 @@
       </div>
 
       ${
-        state.rmTab === 'catalog'
+        state.rmTab === 'units'
+          ? `<div class="card">
+              <div class="card-header"><span class="card-title">Unit Management (e.g. 1 Bag = 25 KG)</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Unit Name</th><th>Short Code</th><th class="text-right">KG per 1 Unit</th><th class="text-right">Actions</th></tr></thead>
+                  <tbody>
+                    ${state.units
+                      .map(
+                        (u) => `<tr>
+                          <td><strong>${esc(u.name)}</strong></td>
+                          <td><span class="ss-tag">${esc(u.short_code)}</span></td>
+                          <td class="text-right"><strong>1 ${esc(u.short_code)} = ${Number(u.kg_per_unit)} kg</strong></td>
+                          <td class="text-right" style="white-space:nowrap">
+                            <button class="btn btn-outline btn-sm" data-edit-unit="${u.id}">Edit</button>
+                            <button class="btn btn-danger btn-sm" data-del-unit="${u.id}">Del</button>
+                          </td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : state.rmTab === 'catalog'
           ? `<div class="card">
               <div class="card-header"><span class="card-title">Saved Raw Materials Catalog (Name &amp; Category)</span></div>
               <div class="table-wrap">
@@ -942,7 +970,7 @@
               <div class="card-header"><span class="card-title">Raw Material &amp; Scrap Entries</span></div>
               <div class="table-wrap">
                 <table class="dt-table">
-                  <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Material</th><th class="text-right">Bags</th><th class="text-right">Weight (KG)</th><th>Notes</th><th class="text-right">Action</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Material</th><th class="text-right">Qty / Unit</th><th class="text-right">Weight (KG)</th><th>Notes</th><th class="text-right">Action</th></tr></thead>
                   <tbody>
                     ${res.entries
                       .map(
@@ -951,7 +979,7 @@
                           <td><span class="badge ${e.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${e.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
                           <td><strong>${esc(e.party_name)}</strong></td>
                           <td><span class="ss-tag">${esc(e.material_name)}</span></td>
-                          <td class="text-right">${e.bags || '-'}</td>
+                          <td class="text-right">${e.unit_qty > 0 && e.unit_name ? `${e.unit_qty} × ${esc(e.unit_name)}` : (e.bags || '-')}</td>
                           <td class="text-right"><strong>${e.weight_kg} kg</strong></td>
                           <td>${esc(e.notes || '-')}</td>
                           <td class="text-right"><button class="btn btn-danger btn-sm" data-del-rm="${e.id}">Del</button></td>
@@ -970,6 +998,7 @@
         renderRawMaterial();
       })
     );
+    document.getElementById('btn-add-unit').addEventListener('click', () => openUnitModal());
     document.getElementById('btn-rm-catalog').addEventListener('click', () => openRawMaterialItemModal());
     document.getElementById('btn-mat-in').addEventListener('click', () => openRawMaterialModal('MaterialIn'));
     document.getElementById('btn-scrap-out').addEventListener('click', () => openRawMaterialModal('ScrapOut'));
@@ -998,7 +1027,39 @@
         renderRawMaterial();
       })
     );
+    $content.querySelectorAll('[data-edit-unit]').forEach((b) =>
+      b.addEventListener('click', () => openUnitModal(state.units.find((x) => x.id === Number(b.dataset.editUnit))))
+    );
+    $content.querySelectorAll('[data-del-unit]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete this unit?')) return;
+        await api('delete_unit', { method: 'POST', body: { id: Number(b.dataset.delUnit) } });
+        showToast('Unit deleted');
+        renderRawMaterial();
+      })
+    );
     initDataTables($content);
+  }
+
+  function openUnitModal(u = null) {
+    openModal(
+      u ? 'Edit Unit' : 'Add Unit (1 Unit = ? KG)',
+      `<form id="unit-form" class="form-grid">
+        <div class="form-group full"><label>Unit Name *</label><input class="input" name="name" required value="${esc(u?.name || '')}" placeholder="e.g. Bag (25 KG) or Drum (200 KG)" /></div>
+        <div class="form-group"><label>Short Code *</label><input class="input" name="short_code" required value="${esc(u?.short_code || 'bg')}" placeholder="e.g. bg, sk, kg" /></div>
+        <div class="form-group"><label>KG per 1 Unit *</label><input class="input" type="number" step="0.01" min="0.01" name="kg_per_unit" required value="${u ? u.kg_per_unit : 25}" /></div>
+        <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Unit</button></div>
+      </form>`
+    );
+    document.getElementById('unit-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      if (u) fd.id = u.id;
+      await api('save_unit', { method: 'POST', body: fd });
+      closeModal();
+      showToast('Unit saved');
+      if (state.view === 'raw_material') renderRawMaterial();
+    });
   }
 
   function openRawMaterialItemModal(item = null) {
@@ -1025,24 +1086,38 @@
     await ensureLookups();
     const rmRes = await api('raw_materials');
     state.rawMaterialItems = rmRes.items || [];
+    state.units = rmRes.units || [];
     const list = state.parties.filter((p) => p.party_type === 'Customer');
     const defaultMat = entryType === 'ScrapOut' ? 'Molding Scrap / Waste' : (state.rawMaterialItems[0]?.name || 'PP Dana / Granules');
     const defaultCat = entryType === 'ScrapOut' ? 'Scrap / Waste' : (state.rawMaterialItems[0]?.category || 'Polymer / Dana');
+    const defaultUnit = state.units.find((u) => Number(u.kg_per_unit) === 25) || state.units[0];
 
     openModal(
-      entryType === 'ScrapOut' ? 'Record Scrap / Waste Out (KG)' : 'Receive Party Raw Material (KG / Bags)',
+      entryType === 'ScrapOut' ? 'Record Scrap / Waste Out (KG)' : 'Receive Party Raw Material (Units / KG)',
       `<form id="rm-form" class="form-grid">
         <input type="hidden" name="entry_type" value="${entryType}" />
         <div class="form-group full"><label>Party / Client *</label><select name="party_id" required><option value="">Select party...</option>${list.map((p) => `<option value="${p.id}" ${prePartyId === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.city)})</option>`).join('')}</select></div>
         <div class="form-group"><label>Date *</label><input class="input" type="date" name="entry_date" value="${todayStr()}" required /></div>
         <div class="form-group"><label>Material Name (Search or Type New) *</label><div id="rm-name-ss"></div><input type="hidden" name="material_name" id="rm-name-val" value="${esc(defaultMat)}" /></div>
         <div class="form-group"><label>Material Category (Auto-saved if new)</label><input class="input" name="material_category" id="rm-cat-val" value="${esc(defaultCat)}" /></div>
-        <div class="form-group"><label>Bags (Optional)</label><input class="input" type="number" step="0.5" min="0" name="bags" value="0" /></div>
-        <div class="form-group full"><label>Weight (KG) *</label><input class="input" type="number" step="0.01" min="0.1" name="weight_kg" required placeholder="e.g. 500" /></div>
+        <div class="form-group"><label>Unit (1 Bag = ? KG)</label><select name="unit_id" id="rm-unit-sel">${state.units.map((u) => `<option value="${u.id}" data-kg="${u.kg_per_unit}" ${defaultUnit && u.id === defaultUnit.id ? 'selected' : ''}>${esc(u.name)} (${Number(u.kg_per_unit)} kg)</option>`).join('')}</select></div>
+        <div class="form-group"><label>Qty / Units</label><input class="input" type="number" step="0.5" min="0" name="unit_qty" id="rm-unit-qty" value="1" /></div>
+        <div class="form-group"><label>Total Weight (KG) *</label><input class="input" type="number" step="0.01" min="0.1" name="weight_kg" id="rm-weight-kg" value="${defaultUnit ? Number(defaultUnit.kg_per_unit) : 25}" required /></div>
         <div class="form-group full"><label>Notes</label><input class="input" name="notes" placeholder="Optional vehicle / bilty / remarks" /></div>
         <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Entry</button></div>
       </form>`
     );
+
+    const calcWeight = () => {
+      const sel = document.getElementById('rm-unit-sel');
+      const u = state.units.find((x) => x.id === Number(sel.value));
+      const qty = Number(document.getElementById('rm-unit-qty').value || 0);
+      if (u && qty > 0) {
+        document.getElementById('rm-weight-kg').value = (qty * Number(u.kg_per_unit)).toFixed(2).replace(/\.00$/, '');
+      }
+    };
+    document.getElementById('rm-unit-sel').addEventListener('change', calcWeight);
+    document.getElementById('rm-unit-qty').addEventListener('input', calcWeight);
 
     const matchedItem = state.rawMaterialItems.find((x) => x.name === defaultMat);
     createSearchSelect(document.getElementById('rm-name-ss'), {

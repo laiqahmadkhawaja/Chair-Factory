@@ -847,9 +847,10 @@ try {
         /* ---------------- RAW MATERIAL & SCRAP (KG / BAGS) ---------------- */
         case 'raw_materials': {
             $entries = $pdo->query("
-                SELECT rm.*, p.name AS party_name, p.city AS party_city
+                SELECT rm.*, p.name AS party_name, p.city AS party_city, u.name AS unit_name, u.short_code AS unit_short
                 FROM raw_material_entries rm
                 JOIN parties p ON p.id = rm.party_id
+                LEFT JOIN units u ON u.id = rm.unit_id
                 ORDER BY rm.entry_date DESC, rm.id DESC
             ")->fetchAll();
             $parties = $pdo->query("SELECT id, name, city FROM parties WHERE party_type='Customer' ORDER BY name ASC")->fetchAll();
@@ -859,7 +860,40 @@ try {
                 $summary[] = array_merge($pt, $ms);
             }
             $items = $pdo->query("SELECT * FROM raw_material_items ORDER BY name ASC")->fetchAll();
-            json_response(['entries' => $entries, 'summary' => $summary, 'items' => $items]);
+            $units = $pdo->query("SELECT * FROM units ORDER BY kg_per_unit ASC, name ASC")->fetchAll();
+            json_response(['entries' => $entries, 'summary' => $summary, 'items' => $items, 'units' => $units]);
+        }
+
+        case 'units': {
+            $units = $pdo->query("SELECT * FROM units ORDER BY kg_per_unit ASC, name ASC")->fetchAll();
+            json_response(['units' => $units]);
+        }
+
+        case 'save_unit': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = !empty($in['id']) ? (int)$in['id'] : null;
+            $name = trim((string)($in['name'] ?? ''));
+            $short = trim((string)($in['short_code'] ?? 'bg'));
+            $kgPerUnit = (float)($in['kg_per_unit'] ?? 0);
+            if ($name === '' || $kgPerUnit <= 0) {
+                json_response(['error' => 'Unit name and positive KG per unit are required'], 422);
+            }
+            if ($id) {
+                $pdo->prepare("UPDATE units SET name=?, short_code=?, kg_per_unit=? WHERE id=?")->execute([$name, $short, $kgPerUnit, $id]);
+            } else {
+                $pdo->prepare("INSERT INTO units (name, short_code, kg_per_unit) VALUES (?,?,?)")->execute([$name, $short, $kgPerUnit]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'delete_unit': {
+            require_role(['Admin', 'Manager']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $pdo->prepare("DELETE FROM units WHERE id=?")->execute([$id]);
+            json_response(['ok' => true]);
         }
 
         case 'save_raw_material_item': {
@@ -901,8 +935,14 @@ try {
             $entryDate = trim((string)($in['entry_date'] ?? date('Y-m-d')));
             $materialName = trim((string)($in['material_name'] ?? 'PP Dana / Granules'));
             $materialCat = trim((string)($in['material_category'] ?? ($entryType === 'ScrapOut' ? 'Scrap / Waste' : 'Polymer / Dana')));
-            $bags = max(0.0, (float)($in['bags'] ?? 0));
+            $unitId = !empty($in['unit_id']) ? (int)$in['unit_id'] : null;
+            $unitQty = max(0.0, (float)($in['unit_qty'] ?? 0));
+            $bags = max(0.0, (float)($in['bags'] ?? $unitQty));
             $weightKg = (float)($in['weight_kg'] ?? 0);
+            if ($weightKg <= 0 && $unitId && $unitQty > 0) {
+                $kgPer = (float)$pdo->query("SELECT kg_per_unit FROM units WHERE id=$unitId")->fetchColumn();
+                $weightKg = $unitQty * $kgPer;
+            }
             $notes = trim((string)($in['notes'] ?? ''));
             if ($partyId <= 0 || $weightKg <= 0 || $materialName === '') {
                 json_response(['error' => 'Party, material name, and positive weight (KG) are required'], 422);
@@ -915,8 +955,8 @@ try {
                 $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$materialName, $materialCat]);
             }
 
-            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
-                ->execute([$partyId, $entryType, $entryDate, $materialName, $bags, $weightKg, $notes, $user['id']]);
+            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)")
+                ->execute([$partyId, $entryType, $entryDate, $materialName, $unitId, $unitQty, $bags, $weightKg, $notes, $user['id']]);
             json_response(['ok' => true]);
         }
 
