@@ -1202,11 +1202,13 @@
     const $dd = container.querySelector('.ss-dropdown');
     let selected = items.find((x) => x.id === value) || null;
     let activeIdx = 0;
+    let userNavigated = false;
     let currentMatches = [];
     if (selected) $inp.value = getLabel(selected);
 
     const pick = (item) => {
       selected = item || null;
+      userNavigated = false;
       $inp.value = selected ? getLabel(selected) : '';
       $dd.classList.add('hidden');
       if (onSelect) onSelect(selected);
@@ -1258,11 +1260,13 @@
     };
 
     $inp.addEventListener('focus', () => {
+      userNavigated = false;
       renderList($inp.value === (selected ? getLabel(selected) : '') ? '' : $inp.value);
       $dd.classList.remove('hidden');
       positionDropdown();
     });
     $inp.addEventListener('input', () => {
+      userNavigated = false;
       renderList($inp.value);
       $dd.classList.remove('hidden');
       positionDropdown();
@@ -1271,17 +1275,21 @@
       const isOpen = !$dd.classList.contains('hidden');
       if (e.key === 'ArrowDown') {
         e.preventDefault();
+        userNavigated = true;
         if (!isOpen) { renderList(''); $dd.classList.remove('hidden'); positionDropdown(); }
         else if (currentMatches.length) { activeIdx = (activeIdx + 1) % currentMatches.length; highlight(); }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
+        userNavigated = true;
         if (isOpen && currentMatches.length) { activeIdx = (activeIdx - 1 + currentMatches.length) % currentMatches.length; highlight(); }
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (!$inp.value.trim() && onEmptyEnter) {
-          $dd.classList.add('hidden');
-          onEmptyEnter();
-          return;
+        if (!$inp.value.trim() && !userNavigated && onEmptyEnter) {
+          const handled = onEmptyEnter();
+          if (handled !== false) {
+            $dd.classList.add('hidden');
+            return;
+          }
         }
         if (isOpen && currentMatches.length > 0) {
           pick(currentMatches[activeIdx] || currentMatches[0]);
@@ -1517,19 +1525,28 @@
           addRow(pr, 100, true);
         },
         onEmptyEnter: () => {
+          const hasAnyItem = [...$tbody.querySelectorAll('tr')].some((tr) => tr._getProduct());
+          if (!hasAnyItem) return false;
           const disc = document.getElementById('nb-discount');
           disc.focus();
           disc.select();
+          return true;
         },
       });
 
       addRow();
       document.getElementById('nb-add-row').addEventListener('click', () => addRow());
       document.getElementById('nb-discount').addEventListener('input', recalc);
+      document.getElementById('nb-date').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); partySS.focus(); }
+      });
       document.getElementById('nb-discount').addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); const p = document.getElementById('nb-paid'); p.focus(); p.select(); }
       });
       document.getElementById('nb-paid').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); document.getElementById('nb-notes').focus(); }
+      });
+      document.getElementById('nb-account').addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); document.getElementById('nb-notes').focus(); }
       });
       document.getElementById('nb-notes').addEventListener('keydown', (e) => {
