@@ -428,6 +428,7 @@
     $content.querySelectorAll('[data-edit-acc]').forEach((b) =>
       b.addEventListener('click', () => openAccountModal(state.accounts.find((x) => x.id === Number(b.dataset.editAcc))))
     );
+    initDataTables($content);
   }
 
   /* ---------------- 3. PARTIES & LEDGERS ---------------- */
@@ -500,6 +501,7 @@
     $content.querySelectorAll('[data-edit-pt]').forEach((b) =>
       b.addEventListener('click', () => openPartyModal(state.parties.find((x) => x.id === Number(b.dataset.editPt))))
     );
+    initDataTables($content);
   }
 
   async function renderLedger(partyId) {
@@ -647,6 +649,7 @@
         showToast('Copy failed');
       }
     });
+    initDataTables($content);
   }
 
   /* ---------------- 4. BILLS & RETURNS ---------------- */
@@ -721,6 +724,7 @@
         renderBills();
       })
     );
+    initDataTables($content);
   }
 
   function printBill(b) {
@@ -830,6 +834,7 @@
         renderPayments();
       })
     );
+    initDataTables($content);
   }
 
   /* ---------------- 6. PRODUCTS & CATEGORIES ---------------- */
@@ -927,6 +932,7 @@
         renderProducts();
       })
     );
+    initDataTables($content);
   }
 
   /* ---------------- 7. EXPENSE ACCOUNTS ---------------- */
@@ -988,6 +994,7 @@
         renderExpenses();
       })
     );
+    initDataTables($content);
   }
 
   /* ---------------- 8. STAFF & SALARIES ---------------- */
@@ -1038,6 +1045,7 @@
     $content.querySelectorAll('[data-st-edit]').forEach((b) =>
       b.addEventListener('click', () => openStaffModal(res.staff.find((x) => x.id === Number(b.dataset.stEdit))))
     );
+    initDataTables($content);
   }
 
   async function renderStaffLedger(staffId) {
@@ -1078,6 +1086,7 @@
     `;
     document.getElementById('st-back').addEventListener('click', () => navigate('staff'));
     document.getElementById('st-add-tx').addEventListener('click', () => openStaffTxModal(staffId));
+    initDataTables($content);
   }
 
   /* ---------------- 9. USERS & ROLES ---------------- */
@@ -1113,6 +1122,7 @@
     $content.querySelectorAll('[data-edit-u]').forEach((b) =>
       b.addEventListener('click', () => openUserModal(res.users.find((x) => x.id === Number(b.dataset.editU))))
     );
+    initDataTables($content);
   }
 
   /* ---------------- MODALS ---------------- */
