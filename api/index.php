@@ -191,6 +191,202 @@ try {
             ]);
         }
 
+        case 'reports': {
+            $from = trim((string)($_GET['from'] ?? ''));
+            $to = trim((string)($_GET['to'] ?? ''));
+
+            $dateCond = function (string $col) use ($from, $to): array {
+                $clauses = [];
+                $params = [];
+                if ($from !== '') {
+                    $clauses[] = "$col >= ?";
+                    $params[] = $from;
+                }
+                if ($to !== '') {
+                    $clauses[] = "$col <= ?";
+                    $params[] = $to;
+                }
+                return [$clauses ? ' AND ' . implode(' AND ', $clauses) : '', $params];
+            };
+
+            [$bWhere, $bParams] = $dateCond('b.bill_date');
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills b WHERE b.bill_type='JobWork' $bWhere");
+            $stmt->execute($bParams);
+            $jobworkSales = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills b WHERE b.bill_type='Sale' $bWhere");
+            $stmt->execute($bParams);
+            $directSales = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(weight_kg),0) AS w, COALESCE(SUM(scrap_kg),0) AS s FROM bills b WHERE b.bill_type IN ('JobWork','Sale') $bWhere");
+            $stmt->execute($bParams);
+            $wRow = $stmt->fetch() ?: ['w' => 0, 's' => 0];
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(bi.qty),0) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE b.bill_type IN ('JobWork','Sale') $bWhere");
+            $stmt->execute($bParams);
+            $totalStrokes = (int)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM bills b WHERE b.bill_type='Purchase' $bWhere");
+            $stmt->execute($bParams);
+            $purchases = (float)$stmt->fetchColumn();
+
+            [$rWhere, $rParams] = $dateCond('br.return_date');
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.bill_type IN ('JobWork','Sale') $rWhere");
+            $stmt->execute($rParams);
+            $salesReturns = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.bill_type='Purchase' $rWhere");
+            $stmt->execute($rParams);
+            $purchaseReturns = (float)$stmt->fetchColumn();
+
+            [$pWhere, $pParams] = $dateCond('p.payment_date');
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.payment_type='Recovery' $pWhere");
+            $stmt->execute($pParams);
+            $recoveries = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.payment_type='SupplierPayment' $pWhere");
+            $stmt->execute($pParams);
+            $supplierPayments = (float)$stmt->fetchColumn();
+
+            [$eWhere, $eParams] = $dateCond('e.expense_date');
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM expenses e WHERE 1=1 $eWhere");
+            $stmt->execute($eParams);
+            $expensesTotal = (float)$stmt->fetchColumn();
+
+            [$sWhere, $sParams] = $dateCond('st.tx_date');
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM staff_transactions st WHERE st.tx_type IN ('SalaryPaid','Advance') $sWhere");
+            $stmt->execute($sParams);
+            $staffPaid = (float)$stmt->fetchColumn();
+
+            $stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM staff_transactions st WHERE st.tx_type='SalaryAccrual' $sWhere");
+            $stmt->execute($sParams);
+            $staffAccrued = (float)$stmt->fetchColumn();
+
+            $totalSales = $jobworkSales + $directSales;
+            $netSales = $totalSales - $salesReturns;
+            $netPurchases = $purchases - $purchaseReturns;
+            $grossProfit = $netSales - $netPurchases;
+            $netProfit = $grossProfit - $expensesTotal - $staffPaid;
+
+            $stmt = $pdo->prepare("
+                SELECT pr.id, pr.sku, pr.name AS product_name, pr.color, COALESCE(c.name,'') AS category_name,
+                       SUM(bi.qty) AS total_qty, SUM(bi.line_total) AS total_amount
+                FROM bill_items bi
+                JOIN bills b ON b.id = bi.bill_id
+                JOIN products pr ON pr.id = bi.product_id
+                LEFT JOIN categories c ON c.id = pr.category_id
+                WHERE b.bill_type IN ('JobWork','Sale') $bWhere
+                GROUP BY pr.id, pr.sku, pr.name, pr.color, c.name
+                ORDER BY total_amount DESC, total_qty DESC
+            ");
+            $stmt->execute($bParams);
+            $modelSales = $stmt->fetchAll();
+
+            $stmt = $pdo->prepare("
+                SELECT b.id, b.bill_no, b.bill_type, b.bill_date, b.weight_kg, b.scrap_kg, b.total_amount, p.name AS party_name
+                FROM bills b
+                JOIN parties p ON p.id = b.party_id
+                WHERE 1=1 $bWhere
+                ORDER BY b.bill_date DESC, b.id DESC
+            ");
+            $stmt->execute($bParams);
+            $billsList = $stmt->fetchAll();
+
+            $partiesAll = $pdo->query("SELECT * FROM parties ORDER BY party_type ASC, name ASC")->fetchAll();
+            $partyBalances = [];
+            foreach ($partiesAll as $pt) {
+                $pid = (int)$pt['id'];
+                $isSup = $pt['party_type'] === 'Supplier';
+                $btFilter = $isSup ? "bill_type='Purchase'" : "bill_type IN ('Sale','JobWork')";
+                $ptFilter = $isSup ? "payment_type='SupplierPayment'" : "payment_type='Recovery'";
+                $tb = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND $btFilter")->fetchColumn();
+                $tr = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND $btFilter")->fetchColumn();
+                $tp = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND $ptFilter")->fetchColumn();
+                $ms = !$isSup ? get_party_material_summary($pdo, $pid) : ['material_in_kg' => 0, 'used_kg' => 0, 'scrap_kg' => 0, 'balance_kg' => 0];
+                $partyBalances[] = [
+                    'id' => $pid,
+                    'party_type' => $pt['party_type'],
+                    'name' => $pt['name'],
+                    'city' => $pt['city'],
+                    'phone' => $pt['phone'],
+                    'opening_balance' => (float)$pt['opening_balance'],
+                    'total_bills' => $tb,
+                    'total_returns' => $tr,
+                    'total_payments' => $tp,
+                    'current_balance' => (float)$pt['opening_balance'] + $tb - $tr - $tp,
+                    'material_in_kg' => $ms['material_in_kg'],
+                    'used_kg' => $ms['used_kg'],
+                    'scrap_kg' => $ms['scrap_kg'],
+                    'material_balance_kg' => $ms['balance_kg'],
+                ];
+            }
+
+            [$rmWhere, $rmParams] = $dateCond('rm.entry_date');
+            $stmt = $pdo->prepare("
+                SELECT rm.material_name, rm.color, rm.entry_type, SUM(rm.unit_qty) AS total_units, SUM(rm.weight_kg) AS total_kg
+                FROM raw_material_entries rm
+                WHERE 1=1 $rmWhere
+                GROUP BY rm.material_name, rm.color, rm.entry_type
+                ORDER BY total_kg DESC
+            ");
+            $stmt->execute($rmParams);
+            $materialBreakdown = $stmt->fetchAll();
+
+            $stmt = $pdo->prepare("
+                SELECT ea.name AS account_name, ea.category, COUNT(e.id) AS tx_count, COALESCE(SUM(e.amount),0) AS total_amount
+                FROM expense_accounts ea
+                LEFT JOIN expenses e ON e.expense_account_id = ea.id $eWhere
+                GROUP BY ea.id, ea.name, ea.category
+                ORDER BY total_amount DESC, ea.name ASC
+            ");
+            $stmt->execute($eParams);
+            $expenseBreakdown = $stmt->fetchAll();
+
+            $stmt = $pdo->prepare("
+                SELECT s.id, s.name, s.designation, s.monthly_salary,
+                       COALESCE(SUM(CASE WHEN st.tx_type='SalaryAccrual' THEN st.amount ELSE 0 END), 0) AS accrued,
+                       COALESCE(SUM(CASE WHEN st.tx_type='SalaryPaid' THEN st.amount ELSE 0 END), 0) AS paid,
+                       COALESCE(SUM(CASE WHEN st.tx_type='Advance' THEN st.amount ELSE 0 END), 0) AS advance
+                FROM staff s
+                LEFT JOIN staff_transactions st ON st.staff_id = s.id $sWhere
+                GROUP BY s.id, s.name, s.designation, s.monthly_salary
+                ORDER BY s.name ASC
+            ");
+            $stmt->execute($sParams);
+            $staffSummary = $stmt->fetchAll();
+
+            json_response([
+                'from' => $from,
+                'to' => $to,
+                'summary' => [
+                    'jobwork_sales' => $jobworkSales,
+                    'direct_sales' => $directSales,
+                    'total_sales' => $totalSales,
+                    'sales_returns' => $salesReturns,
+                    'net_sales' => $netSales,
+                    'purchases' => $purchases,
+                    'purchase_returns' => $purchaseReturns,
+                    'net_purchases' => $netPurchases,
+                    'expenses' => $expensesTotal,
+                    'staff_paid' => $staffPaid,
+                    'staff_accrued' => $staffAccrued,
+                    'recoveries' => $recoveries,
+                    'supplier_payments' => $supplierPayments,
+                    'gross_profit' => $grossProfit,
+                    'net_profit' => $netProfit,
+                    'total_weight_out_kg' => (float)$wRow['w'],
+                    'total_scrap_bills_kg' => (float)$wRow['s'],
+                    'total_strokes' => $totalStrokes,
+                ],
+                'model_sales' => $modelSales,
+                'bills' => $billsList,
+                'party_balances' => $partyBalances,
+                'material_breakdown' => $materialBreakdown,
+                'expense_breakdown' => $expenseBreakdown,
+                'staff_summary' => $staffSummary,
+            ]);
+        }
+
         /* ---------------- ACCOUNTS ---------------- */
         case 'accounts': {
             $accounts = $pdo->query("SELECT * FROM accounts ORDER BY id ASC")->fetchAll();

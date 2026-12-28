@@ -53,6 +53,7 @@
 
       <nav class="nav-list" id="sidebar-nav">
         <button class="nav-item active" data-view="dashboard"><span class="nav-icon">📊</span><span>Dashboard</span></button>
+        <button class="nav-item" data-view="reports"><span class="nav-icon">📈</span><span>Reports &amp; P&amp;L</span></button>
         <button class="nav-item" data-view="accounts"><span class="nav-icon">🏦</span><span>Accounts (Cash/Bank)</span></button>
         <button class="nav-item" data-view="parties"><span class="nav-icon">📒</span><span>Parties &amp; Ledgers</span></button>
         <button class="nav-item" data-view="bills"><span class="nav-icon">🧾</span><span>Bills &amp; Returns</span></button>

@@ -15,6 +15,8 @@
     selectedPartyId: null,
     selectedStaffId: null,
     ledgerFilter: { from: '', to: '' },
+    reportTab: 'pnl',
+    reportFilter: { from: '', to: '' },
   };
 
   const $loginScreen = document.getElementById('login-screen');
@@ -207,6 +209,7 @@
     });
     const titles = {
       dashboard: 'Dashboard',
+      reports: 'Reports & Analytics',
       accounts: 'Accounts (Cash & Bank)',
       parties: 'Parties & Ledgers',
       ledger: 'Party Ledger (Khata)',
@@ -252,6 +255,7 @@
     $content.innerHTML = '<div class="loading-state">Loading...</div>';
     try {
       if (view === 'dashboard') await renderDashboard();
+      else if (view === 'reports') await renderReports();
       else if (view === 'accounts') await renderAccounts();
       else if (view === 'parties') await renderParties();
       else if (view === 'ledger') await renderLedger(extra.partyId || state.selectedPartyId);
@@ -421,6 +425,415 @@
         navigate('ledger', { partyId: state.selectedPartyId });
       })
     );
+  }
+
+  /* ---------------- 1B. REPORTS & ANALYTICS ---------------- */
+  async function renderReports() {
+    const data = await api('reports', {
+      params: { from: state.reportFilter.from, to: state.reportFilter.to },
+    });
+    const s = data.summary || {};
+    const customers = (data.party_balances || []).filter((p) => p.party_type === 'Customer');
+    const suppliers = (data.party_balances || []).filter((p) => p.party_type === 'Supplier');
+    const periodLabel = (state.reportFilter.from || state.reportFilter.to)
+      ? `${state.reportFilter.from || 'Start'} to ${state.reportFilter.to || 'Today'}`
+      : 'All Time';
+
+    const tabHtml = (() => {
+      if (state.reportTab === 'sales') {
+        return `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Net Sales / Billing</div><div class="kpi-value" style="color:var(--primary)">${fmtRs(s.net_sales)}</div><div class="kpi-sub">Returns: ${fmtRs(s.sales_returns)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Total Strokes / Pcs</div><div class="kpi-value">${Number(s.total_strokes || 0).toLocaleString()}</div><div class="kpi-sub">${(data.bills || []).filter((b) => b.bill_type !== 'Purchase').length} bills</div></div>
+            <div class="kpi-card"><div class="kpi-label">Weight Out (KG)</div><div class="kpi-value">${Number(s.total_weight_out_kg || 0).toLocaleString()} kg</div><div class="kpi-sub">Molding &amp; Sales</div></div>
+            <div class="kpi-card"><div class="kpi-label">Scrap in Bills (KG)</div><div class="kpi-value" style="color:var(--accent)">${Number(s.total_scrap_bills_kg || 0).toLocaleString()} kg</div><div class="kpi-sub">Production waste</div></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Model / Chair-Wise Sales &amp; Production</span></div>
+            <div class="table-wrap">
+              <table class="dt-table">
+                <thead><tr><th>SKU</th><th>Chair Model</th><th>Category</th><th>Color</th><th class="text-right">Qty / Strokes</th><th class="text-right">Amount</th></tr></thead>
+                <tbody>
+                  ${(data.model_sales || []).map((m) => `<tr>
+                    <td><span class="ss-tag">${esc(m.sku)}</span></td>
+                    <td><strong>${esc(m.product_name)}</strong></td>
+                    <td>${esc(m.category_name || '-')}</td>
+                    <td>${esc(m.color || '-')}</td>
+                    <td class="text-right"><strong>${Number(m.total_qty || 0).toLocaleString()}</strong></td>
+                    <td class="text-right"><strong>${fmtRs(m.total_amount)}</strong></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Bills in Period (${(data.bills || []).length})</span></div>
+            <div class="table-wrap">
+              <table class="dt-table">
+                <thead><tr><th>Bill #</th><th>Date</th><th>Type</th><th>Party</th><th class="text-right">Weight (KG)</th><th class="text-right">Amount</th></tr></thead>
+                <tbody>
+                  ${(data.bills || []).map((b) => `<tr>
+                    <td><strong>${esc(b.bill_no)}</strong></td>
+                    <td>${esc(b.bill_date)}</td>
+                    <td><span class="badge ${b.bill_type === 'Purchase' ? 'badge-amber' : 'badge-teal'}">${esc(b.bill_type)}</span></td>
+                    <td>${esc(b.party_name)}</td>
+                    <td class="text-right">${Number(b.weight_kg || 0)} kg</td>
+                    <td class="text-right"><strong>${fmtRs(b.total_amount)}</strong></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      if (state.reportTab === 'parties') {
+        const totRec = customers.reduce((a, p) => a + Number(p.current_balance || 0), 0);
+        const totPay = suppliers.reduce((a, p) => a + Number(p.current_balance || 0), 0);
+        return `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Total Customer Receivable</div><div class="kpi-value" style="color:var(--danger)">${fmtRs(totRec)}</div><div class="kpi-sub">${customers.length} customers</div></div>
+            <div class="kpi-card"><div class="kpi-label">Total Supplier Payable</div><div class="kpi-value" style="color:var(--accent)">${fmtRs(totPay)}</div><div class="kpi-sub">${suppliers.length} suppliers</div></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Customer Balances &amp; Remaining Dana</span></div>
+            <div class="table-wrap">
+              <table class="dt-table">
+                <thead><tr><th>Customer</th><th>City</th><th class="text-right">Opening</th><th class="text-right">Bills</th><th class="text-right">Returns</th><th class="text-right">Recovered</th><th class="text-right">Balance</th><th class="text-right">Dana Bal (KG)</th></tr></thead>
+                <tbody>
+                  ${customers.map((p) => `<tr>
+                    <td><a href="#" data-open-led="${p.id}" style="font-weight:600;color:var(--primary)">${esc(p.name)}</a></td>
+                    <td>${esc(p.city || '-')}</td>
+                    <td class="text-right">${fmtRs(p.opening_balance)}</td>
+                    <td class="text-right">${fmtRs(p.total_bills)}</td>
+                    <td class="text-right">${fmtRs(p.total_returns)}</td>
+                    <td class="text-right amt-credit">${fmtRs(p.total_payments)}</td>
+                    <td class="text-right"><strong style="color:${p.current_balance > 0 ? 'var(--danger)' : 'var(--success)'}">${fmtRs(p.current_balance)}</strong></td>
+                    <td class="text-right"><strong>${Number(p.material_balance_kg || 0)} kg</strong></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Supplier Balances (Payable)</span></div>
+            <div class="table-wrap">
+              <table class="dt-table">
+                <thead><tr><th>Supplier</th><th>City</th><th class="text-right">Opening</th><th class="text-right">Purchases</th><th class="text-right">Returns</th><th class="text-right">Paid</th><th class="text-right">Payable Balance</th></tr></thead>
+                <tbody>
+                  ${suppliers.map((p) => `<tr>
+                    <td><a href="#" data-open-led="${p.id}" style="font-weight:600;color:var(--primary)">${esc(p.name)}</a></td>
+                    <td>${esc(p.city || '-')}</td>
+                    <td class="text-right">${fmtRs(p.opening_balance)}</td>
+                    <td class="text-right">${fmtRs(p.total_bills)}</td>
+                    <td class="text-right">${fmtRs(p.total_returns)}</td>
+                    <td class="text-right amt-credit">${fmtRs(p.total_payments)}</td>
+                    <td class="text-right"><strong style="color:${p.current_balance > 0 ? 'var(--accent)' : 'var(--success)'}">${fmtRs(p.current_balance)}</strong></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      if (state.reportTab === 'material') {
+        const totIn = customers.reduce((a, p) => a + Number(p.material_in_kg || 0), 0);
+        const totUsed = customers.reduce((a, p) => a + Number(p.used_kg || 0), 0);
+        const totScrap = customers.reduce((a, p) => a + Number(p.scrap_kg || 0), 0);
+        const totBal = customers.reduce((a, p) => a + Number(p.material_balance_kg || 0), 0);
+        return `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Total Dana In (All Time)</div><div class="kpi-value amt-credit">${totIn.toLocaleString()} kg</div></div>
+            <div class="kpi-card"><div class="kpi-label">Used in Production</div><div class="kpi-value">${totUsed.toLocaleString()} kg</div></div>
+            <div class="kpi-card"><div class="kpi-label">Scrap / Waste</div><div class="kpi-value amt-debit">${totScrap.toLocaleString()} kg</div></div>
+            <div class="kpi-card"><div class="kpi-label">Remaining Party Dana</div><div class="kpi-value" style="color:var(--primary)">${totBal.toLocaleString()} kg</div></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Material &amp; Color Breakdown (${esc(periodLabel)})</span></div>
+            <div class="table-wrap">
+              <table class="dt-table">
+                <thead><tr><th>Material</th><th>Color / Shade</th><th>Type</th><th class="text-right">Units / Bags</th><th class="text-right">Total Weight (KG)</th></tr></thead>
+                <tbody>
+                  ${(data.material_breakdown || []).map((m) => `<tr>
+                    <td><strong>${esc(m.material_name)}</strong></td>
+                    <td>${esc(m.color || '-')}</td>
+                    <td><span class="badge ${m.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${m.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
+                    <td class="text-right">${Number(m.total_units || 0)}</td>
+                    <td class="text-right"><strong>${Number(m.total_kg || 0)} kg</strong></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Party-Wise Dana Balance</span></div>
+            <div class="table-wrap">
+              <table class="dt-table">
+                <thead><tr><th>Party / Client</th><th class="text-right">Dana In (KG)</th><th class="text-right">Used (KG)</th><th class="text-right">Scrap (KG)</th><th class="text-right">Remaining (KG)</th></tr></thead>
+                <tbody>
+                  ${customers.map((p) => `<tr>
+                    <td><a href="#" data-open-led="${p.id}" style="font-weight:600;color:var(--primary)">${esc(p.name)}</a></td>
+                    <td class="text-right amt-credit">${Number(p.material_in_kg || 0)} kg</td>
+                    <td class="text-right">${Number(p.used_kg || 0)} kg</td>
+                    <td class="text-right amt-debit">${Number(p.scrap_kg || 0)} kg</td>
+                    <td class="text-right"><strong>${Number(p.material_balance_kg || 0)} kg</strong></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+      if (state.reportTab === 'expenses') {
+        return `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Operating Expenses</div><div class="kpi-value" style="color:var(--danger)">${fmtRs(s.expenses)}</div><div class="kpi-sub">${esc(periodLabel)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Staff Salaries &amp; Advances Paid</div><div class="kpi-value" style="color:var(--accent)">${fmtRs(s.staff_paid)}</div><div class="kpi-sub">Accrued: ${fmtRs(s.staff_accrued)}</div></div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header"><span class="card-title">Expense Account Breakdown</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Account</th><th>Category</th><th class="text-right">Entries</th><th class="text-right">Amount</th></tr></thead>
+                  <tbody>
+                    ${(data.expense_breakdown || []).map((e) => `<tr>
+                      <td><strong>${esc(e.account_name)}</strong></td>
+                      <td><span class="ss-tag">${esc(e.category)}</span></td>
+                      <td class="text-right">${Number(e.tx_count || 0)}</td>
+                      <td class="text-right"><strong>${fmtRs(e.total_amount)}</strong></td>
+                    </tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">Staff Salaries &amp; Advances</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Staff</th><th>Role</th><th class="text-right">Accrued</th><th class="text-right">Salary Paid</th><th class="text-right">Advance</th></tr></thead>
+                  <tbody>
+                    ${(data.staff_summary || []).map((st) => `<tr>
+                      <td><strong>${esc(st.name)}</strong></td>
+                      <td>${esc(st.designation)}</td>
+                      <td class="text-right">${fmtRs(st.accrued)}</td>
+                      <td class="text-right amt-credit">${fmtRs(st.paid)}</td>
+                      <td class="text-right amt-debit">${fmtRs(st.advance)}</td>
+                    </tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      // Default: 'pnl'
+      return `
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="kpi-label">Net Sales / Billing</div><div class="kpi-value" style="color:var(--primary)">${fmtRs(s.net_sales)}</div><div class="kpi-sub">JobWork: ${fmtRs(s.jobwork_sales)} • Sale: ${fmtRs(s.direct_sales)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Net Purchases</div><div class="kpi-value">${fmtRs(s.net_purchases)}</div><div class="kpi-sub">Returns: ${fmtRs(s.purchase_returns)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Expenses + Staff Paid</div><div class="kpi-value" style="color:var(--accent)">${fmtRs((s.expenses || 0) + (s.staff_paid || 0))}</div><div class="kpi-sub">Exp: ${fmtRs(s.expenses)} • Staff: ${fmtRs(s.staff_paid)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Estimated Net Profit</div><div class="kpi-value" style="color:${s.net_profit >= 0 ? 'var(--success)' : 'var(--danger)'}">${fmtRs(s.net_profit)}</div><div class="kpi-sub">Gross: ${fmtRs(s.gross_profit)}</div></div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span class="card-title">Profit &amp; Loss Statement (${esc(periodLabel)})</span></div>
+            <div class="table-wrap">
+              <table class="plain-table">
+                <tbody>
+                  <tr><td>Molding / Job-Work Billing</td><td class="text-right"><strong>${fmtRs(s.jobwork_sales)}</strong></td></tr>
+                  <tr><td>Direct Chair Sales</td><td class="text-right"><strong>${fmtRs(s.direct_sales)}</strong></td></tr>
+                  <tr><td>Less: Sales Returns</td><td class="text-right amt-debit">-${fmtRs(s.sales_returns)}</td></tr>
+                  <tr style="background:var(--bg)"><td><strong>Net Revenue</strong></td><td class="text-right"><strong>${fmtRs(s.net_sales)}</strong></td></tr>
+                  <tr><td>Less: Net Purchases</td><td class="text-right amt-debit">-${fmtRs(s.net_purchases)}</td></tr>
+                  <tr style="background:var(--bg)"><td><strong>Gross Profit</strong></td><td class="text-right"><strong>${fmtRs(s.gross_profit)}</strong></td></tr>
+                  <tr><td>Less: Operating Expenses</td><td class="text-right amt-debit">-${fmtRs(s.expenses)}</td></tr>
+                  <tr><td>Less: Staff Salaries &amp; Advances Paid</td><td class="text-right amt-debit">-${fmtRs(s.staff_paid)}</td></tr>
+                  <tr style="background:var(--primary-soft);color:var(--primary-dark)"><td><strong>Net Profit / Surplus</strong></td><td class="text-right"><strong>${fmtRs(s.net_profit)}</strong></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Cashflow Summary (${esc(periodLabel)})</span></div>
+            <div class="table-wrap">
+              <table class="plain-table">
+                <tbody>
+                  <tr><td>Customer Recoveries Received</td><td class="text-right amt-credit">+${fmtRs(s.recoveries)}</td></tr>
+                  <tr><td>Supplier Payments Made</td><td class="text-right amt-debit">-${fmtRs(s.supplier_payments)}</td></tr>
+                  <tr><td>Operating Expenses Paid</td><td class="text-right amt-debit">-${fmtRs(s.expenses)}</td></tr>
+                  <tr><td>Staff Salaries &amp; Advances Paid</td><td class="text-right amt-debit">-${fmtRs(s.staff_paid)}</td></tr>
+                  <tr style="background:var(--bg)">
+                    <td><strong>Net Cash Inflow / (Outflow)</strong></td>
+                    <td class="text-right"><strong style="color:${(s.recoveries - s.supplier_payments - s.expenses - s.staff_paid) >= 0 ? 'var(--success)' : 'var(--danger)'}">${fmtRs(s.recoveries - s.supplier_payments - s.expenses - s.staff_paid)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    })();
+
+    $content.innerHTML = `
+      <div class="toolbar no-print">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input type="date" class="input" style="width:auto" id="rep-from" value="${esc(state.reportFilter.from)}" />
+          <input type="date" class="input" style="width:auto" id="rep-to" value="${esc(state.reportFilter.to)}" />
+          <button class="btn btn-outline btn-sm" id="rep-apply">Apply</button>
+          <button class="btn btn-outline btn-sm" id="rep-month">This Month</button>
+          <button class="btn btn-outline btn-sm" id="rep-all">All Time</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline btn-sm" id="rep-pdf">📄 Download PDF</button>
+          <button class="btn btn-outline btn-sm" id="rep-print">🖨️ Print Report</button>
+        </div>
+      </div>
+
+      <div class="tabs no-print" style="margin-bottom:14px">
+        <button class="tab-btn ${state.reportTab === 'pnl' ? 'active' : ''}" data-reptab="pnl">Profit &amp; Loss</button>
+        <button class="tab-btn ${state.reportTab === 'sales' ? 'active' : ''}" data-reptab="sales">Sales &amp; Production</button>
+        <button class="tab-btn ${state.reportTab === 'parties' ? 'active' : ''}" data-reptab="parties">Party Balances</button>
+        <button class="tab-btn ${state.reportTab === 'material' ? 'active' : ''}" data-reptab="material">Raw Material / Dana</button>
+        <button class="tab-btn ${state.reportTab === 'expenses' ? 'active' : ''}" data-reptab="expenses">Expenses &amp; Staff</button>
+      </div>
+
+      ${tabHtml}
+    `;
+
+    $content.querySelectorAll('[data-reptab]').forEach((b) =>
+      b.addEventListener('click', () => {
+        state.reportTab = b.dataset.reptab;
+        renderReports();
+      })
+    );
+    document.getElementById('rep-apply').addEventListener('click', () => {
+      state.reportFilter.from = document.getElementById('rep-from').value;
+      state.reportFilter.to = document.getElementById('rep-to').value;
+      renderReports();
+    });
+    document.getElementById('rep-month').addEventListener('click', () => {
+      const now = todayStr();
+      state.reportFilter.from = now.slice(0, 8) + '01';
+      state.reportFilter.to = now;
+      renderReports();
+    });
+    document.getElementById('rep-all').addEventListener('click', () => {
+      state.reportFilter.from = '';
+      state.reportFilter.to = '';
+      renderReports();
+    });
+    $content.querySelectorAll('[data-open-led]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.selectedPartyId = Number(el.dataset.openLed);
+        navigate('ledger', { partyId: state.selectedPartyId });
+      })
+    );
+
+    const getReportExportData = () => {
+      if (state.reportTab === 'sales') {
+        return {
+          title: 'SALES & PRODUCTION REPORT',
+          head: [['SKU', 'Chair Model', 'Category', 'Color', 'Qty', 'Amount']],
+          rows: (data.model_sales || []).map((m) => [m.sku, m.product_name, m.category_name || '-', m.color || '-', String(m.total_qty || 0), fmtRs(m.total_amount)]),
+          foot: [['', 'TOTAL', '', '', String(s.total_strokes || 0), fmtRs(s.net_sales)]],
+        };
+      }
+      if (state.reportTab === 'parties') {
+        return {
+          title: 'PARTY BALANCES REPORT',
+          head: [['Type', 'Party', 'City', 'Bills', 'Paid/Rec', 'Balance', 'Dana Bal']],
+          rows: (data.party_balances || []).map((p) => [p.party_type, p.name, p.city || '-', fmtRs(p.total_bills), fmtRs(p.total_payments), fmtRs(p.current_balance), p.party_type === 'Customer' ? `${p.material_balance_kg} kg` : '-']),
+          foot: null,
+        };
+      }
+      if (state.reportTab === 'material') {
+        return {
+          title: 'RAW MATERIAL / DANA REPORT',
+          head: [['Party', 'Dana In (KG)', 'Used (KG)', 'Scrap (KG)', 'Remaining (KG)']],
+          rows: customers.map((p) => [p.name, `${p.material_in_kg} kg`, `${p.used_kg} kg`, `${p.scrap_kg} kg`, `${p.material_balance_kg} kg`]),
+          foot: null,
+        };
+      }
+      if (state.reportTab === 'expenses') {
+        return {
+          title: 'EXPENSES & STAFF REPORT',
+          head: [['Expense Account', 'Category', 'Entries', 'Amount']],
+          rows: (data.expense_breakdown || []).map((e) => [e.account_name, e.category, String(e.tx_count || 0), fmtRs(e.total_amount)]),
+          foot: [['TOTAL EXPENSES', '', '', fmtRs(s.expenses)]],
+        };
+      }
+      return {
+        title: 'PROFIT & LOSS REPORT',
+        head: [['Particulars', 'Amount']],
+        rows: [
+          ['Molding / Job-Work Billing', fmtRs(s.jobwork_sales)],
+          ['Direct Chair Sales', fmtRs(s.direct_sales)],
+          ['Less: Sales Returns', `-${fmtRs(s.sales_returns)}`],
+          ['Net Revenue', fmtRs(s.net_sales)],
+          ['Less: Net Purchases', `-${fmtRs(s.net_purchases)}`],
+          ['Gross Profit', fmtRs(s.gross_profit)],
+          ['Less: Operating Expenses', `-${fmtRs(s.expenses)}`],
+          ['Less: Staff Salaries & Advances', `-${fmtRs(s.staff_paid)}`],
+          ['Net Profit / Surplus', fmtRs(s.net_profit)],
+        ],
+        foot: null,
+      };
+    };
+
+    document.getElementById('rep-pdf').addEventListener('click', () => {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        showToast('PDF library still loading, please use Print -> Save as PDF');
+        return;
+      }
+      const exp = getReportExportData();
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`STYLE MOLDED FURNITURE — ${exp.title}`, 40, 42);
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`Period: ${periodLabel}   |   Printed: ${todayStr()}`, 40, 60);
+      doc.autoTable({
+        startY: 78,
+        head: exp.head,
+        body: exp.rows,
+        foot: exp.foot || undefined,
+        styles: { fontSize: 8.5, cellPadding: 4.5 },
+        headStyles: { fillColor: [15, 118, 110], textColor: 255, fontStyle: 'bold' },
+        footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+        margin: { left: 40, right: 40 },
+      });
+      const fileName = `${exp.title.replace(/[^a-zA-Z0-9]+/g, '_')}_${todayStr()}.pdf`;
+      doc.save(fileName);
+      showToast(`Downloaded ${fileName}`);
+    });
+
+    document.getElementById('rep-print').addEventListener('click', () => {
+      const exp = getReportExportData();
+      $printArea.innerHTML = `
+        <div class="excel-sheet">
+          <div class="excel-head">
+            <div>
+              <h1>STYLE MOLDED FURNITURE — ${esc(exp.title)}</h1>
+              <p>Period: ${esc(periodLabel)}</p>
+            </div>
+            <div style="text-align:right">
+              <p>Printed: ${todayStr()}</p>
+            </div>
+          </div>
+          <table class="excel-grid">
+            <thead><tr>${exp.head[0].map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+            <tbody>${exp.rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+            ${exp.foot ? `<tfoot><tr>${exp.foot[0].map((c) => `<td>${esc(c)}</td>`).join('')}</tr></tfoot>` : ''}
+          </table>
+        </div>
+      `;
+      document.body.classList.add('printing-invoice');
+      window.print();
+      setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
+    });
   }
 
   /* ---------------- 2. ACCOUNTS ---------------- */
