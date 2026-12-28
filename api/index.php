@@ -333,10 +333,10 @@ try {
             $materialBreakdown = $stmt->fetchAll();
 
             $stmt = $pdo->prepare("
-                SELECT ea.name AS account_name, ea.category, COUNT(e.id) AS tx_count, COALESCE(SUM(e.amount),0) AS total_amount
+                SELECT ea.name AS account_name, COALESCE(ea.description, '') AS category, COUNT(e.id) AS tx_count, COALESCE(SUM(e.amount),0) AS total_amount
                 FROM expense_accounts ea
                 LEFT JOIN expenses e ON e.expense_account_id = ea.id $eWhere
-                GROUP BY ea.id, ea.name, ea.category
+                GROUP BY ea.id, ea.name, ea.description
                 ORDER BY total_amount DESC, ea.name ASC
             ");
             $stmt->execute($eParams);
