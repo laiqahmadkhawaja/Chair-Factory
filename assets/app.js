@@ -201,8 +201,9 @@
   function setActiveNav(view) {
     state.view = view;
     $sidebar.classList.remove('open');
+    const navKey = view === 'new_bill' ? 'bills' : (view === 'new_receiving' ? 'raw_material' : view);
     document.querySelectorAll('[data-view]').forEach((el) => {
-      el.classList.toggle('active', el.dataset.view === view);
+      el.classList.toggle('active', el.dataset.view === navKey);
     });
     const titles = {
       dashboard: 'Dashboard',
@@ -213,6 +214,7 @@
       new_bill: 'Create New Bill',
       payments: 'Recoveries & Payments',
       raw_material: 'Raw Material & Scrap (KG / Bags)',
+      new_receiving: 'Create Receiving Slip (Gate Pass)',
       products: 'Products & Categories',
       expenses: 'Expense Accounts',
       staff: 'Staff & Salaries',
@@ -257,6 +259,7 @@
       else if (view === 'new_bill') await renderNewBill(extra);
       else if (view === 'payments') await renderPayments();
       else if (view === 'raw_material') await renderRawMaterial();
+      else if (view === 'new_receiving') await renderNewReceiving(extra);
       else if (view === 'products') await renderProducts();
       else if (view === 'expenses') await renderExpenses();
       else if (view === 'staff') await renderStaff();
@@ -273,15 +276,37 @@
     const data = await api('dashboard');
     const k = data.kpis;
     const maxTrend = Math.max(1, ...data.trend.flatMap((t) => [t.sales, t.recoveries]));
+    const fmtShort = (v) => {
+      const n = Number(v || 0);
+      if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+      return String(Math.round(n));
+    };
+    const baseLineY = 155;
+    const maxBarH = 115;
+    const yTicks = [0, 0.5, 1].map((ratio) => {
+      const y = Math.round(baseLineY - ratio * maxBarH);
+      const val = ratio * maxTrend;
+      return `
+        <line x1="52" y1="${y}" x2="500" y2="${y}" stroke="${ratio === 0 ? '#cbd5e1' : '#f1f5f9'}" />
+        <text x="46" y="${y + 3}" text-anchor="end" font-size="10" fill="#94a3b8">${fmtShort(val)}</text>
+      `;
+    }).join('');
     const barsSvg = data.trend
       .map((t, idx) => {
-        const x = 35 + idx * 78;
-        const hS = Math.round((t.sales / maxTrend) * 120);
-        const hR = Math.round((t.recoveries / maxTrend) * 120);
+        const x = 64 + idx * 73;
+        const hS = Math.round((t.sales / maxTrend) * maxBarH);
+        const hR = Math.round((t.recoveries / maxTrend) * maxBarH);
         return `
-          <rect x="${x}" y="${140 - hS}" width="24" height="${hS}" rx="4" fill="#0f766e" />
-          <rect x="${x + 28}" y="${140 - hR}" width="24" height="${hR}" rx="4" fill="#d97706" />
-          <text x="${x + 26}" y="160" text-anchor="middle" font-size="11" fill="#64748b">${esc(t.month)}</text>
+          <rect x="${x}" y="${baseLineY - hS}" width="24" height="${hS}" rx="4" fill="#0f766e">
+            <title>${esc(t.month)} Sales: ${fmtRs(t.sales)}</title>
+          </rect>
+          ${t.sales > 0 ? `<text x="${x + 12}" y="${baseLineY - hS - 5}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f766e">${fmtShort(t.sales)}</text>` : ''}
+          <rect x="${x + 28}" y="${baseLineY - hR}" width="24" height="${hR}" rx="4" fill="#d97706">
+            <title>${esc(t.month)} Recoveries: ${fmtRs(t.recoveries)}</title>
+          </rect>
+          ${t.recoveries > 0 ? `<text x="${x + 40}" y="${baseLineY - hR - 5}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#d97706">${fmtShort(t.recoveries)}</text>` : ''}
+          <text x="${x + 26}" y="174" text-anchor="middle" font-size="11" fill="#64748b">${esc(t.month)}</text>
         `;
       })
       .join('');
@@ -319,8 +344,8 @@
               <span><span class="legend-dot" style="background:#d97706"></span>Recoveries</span>
             </div>
             <div class="chart-wrap">
-              <svg viewBox="0 0 510 175" width="100%" height="175">
-                <line x1="20" y1="140" x2="495" y2="140" stroke="#e2e8f0" />
+              <svg viewBox="0 0 510 186" width="100%" height="186">
+                ${yTicks}
                 ${barsSvg}
               </svg>
             </div>
@@ -554,8 +579,11 @@
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-outline btn-sm" id="led-copy">📋 Copy WhatsApp</button>
+          <button class="btn btn-outline btn-sm" id="led-share">📤 Share PDF</button>
+          <button class="btn btn-outline btn-sm" id="led-pdf">📄 Download PDF</button>
           <button class="btn btn-outline btn-sm" id="led-print">🖨️ Print Ledger</button>
           <button class="btn btn-outline btn-sm" id="led-pay">${isSup ? '+ Pay Supplier' : '+ Recovery'}</button>
+          ${!isSup ? `<button class="btn btn-outline btn-sm" id="led-rcv">+ Receiving Slip</button>` : ''}
           <button class="btn btn-primary btn-sm" id="led-bill">${isSup ? '+ Purchase Bill' : '+ Sale Bill'}</button>
         </div>
       </div>
@@ -607,6 +635,100 @@
       state.ledgerFilter.to = document.getElementById('led-to').value;
       renderLedger(partyId);
     });
+    const buildLedgerPdf = () => {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        showToast('PDF library still loading, please try Print -> Save as PDF');
+        return null;
+      }
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+      const period = (state.ledgerFilter.from || state.ledgerFilter.to)
+        ? `Period: ${state.ledgerFilter.from || 'Start'} to ${state.ledgerFilter.to || 'Today'}`
+        : 'All Transactions (Start to End)';
+
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`STYLE MOLDED FURNITURE - ${isSup ? 'SUPPLIER' : 'PARTY'} LEDGER`, 40, 42);
+
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'normal');
+      const partyMeta = [p.name, p.party_type, p.city, p.phone].filter(Boolean).join(' • ');
+      doc.text(partyMeta, 40, 60);
+      doc.text(`${period}   |   Printed: ${todayStr()}`, 40, 75);
+
+      let startY = 92;
+      if (!isSup && data.material_summary) {
+        const ms = data.material_summary;
+        doc.setFontSize(9);
+        doc.text(`Dana In: ${ms.material_in_kg} kg   |   Used: ${ms.used_kg} kg   |   Scrap: ${ms.scrap_kg} kg   |   Remaining: ${ms.balance_kg} kg`, 40, 90);
+        startY = 104;
+      }
+
+      const bodyRows = [
+        ['-', 'OPENING', 'Brought Forward / Opening Balance', '-', '-', fmtRs(data.brought_forward)],
+        ...data.entries.map((e) => [
+          e.tx_date || '',
+          e.ref || '',
+          (e.particulars || '') + (e.notes ? ` — ${e.notes}` : ''),
+          e.debit > 0 ? fmtRs(e.debit) : '-',
+          e.credit > 0 ? fmtRs(e.credit) : '-',
+          fmtRs(e.balance),
+        ]),
+      ];
+
+      doc.autoTable({
+        startY,
+        head: [['Date', 'Ref', 'Particulars', 'Debit', 'Credit', 'Balance']],
+        body: bodyRows,
+        foot: [[`TOTAL (${data.entries.length} entries)`, '', '', fmtRs(data.total_debit), fmtRs(data.total_credit), fmtRs(data.closing_balance)]],
+        styles: { fontSize: 8.5, cellPadding: 4, overflow: 'linebreak' },
+        headStyles: { fillColor: [15, 118, 110], textColor: 255, fontStyle: 'bold' },
+        footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+        columnStyles: {
+          0: { cellWidth: 62 },
+          1: { cellWidth: 68 },
+          3: { halign: 'right', cellWidth: 68 },
+          4: { halign: 'right', cellWidth: 68 },
+          5: { halign: 'right', cellWidth: 74 },
+        },
+        margin: { left: 40, right: 40 },
+      });
+
+      const safeName = (p.name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+      const fileName = `${safeName}_Ledger_${todayStr()}.pdf`;
+      return { doc, fileName };
+    };
+
+    document.getElementById('led-pdf').addEventListener('click', () => {
+      const res = buildLedgerPdf();
+      if (!res) return;
+      res.doc.save(res.fileName);
+      showToast(`Downloaded ${res.fileName}`);
+    });
+
+    document.getElementById('led-share').addEventListener('click', async () => {
+      const txt = `*Style Molded Furniture - ${p.party_type} Ledger*\nParty: ${p.name}\nTotal Bills: ${fmtRs(data.total_debit)}\nTotal Paid/Returned: ${fmtRs(data.total_credit)}\n*Balance: ${fmtRs(data.closing_balance)}*`;
+      const res = buildLedgerPdf();
+      if (!res) return;
+      const blob = res.doc.output('blob');
+      const file = new File([blob], res.fileName, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            title: `${p.name} - Ledger`,
+            text: txt,
+            files: [file],
+          });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+      res.doc.save(res.fileName);
+      try { await navigator.clipboard.writeText(txt); } catch {}
+      showToast('PDF downloaded & summary copied! Attach PDF to share.');
+    });
+
     document.getElementById('led-print').addEventListener('click', () => {
       const period = (state.ledgerFilter.from || state.ledgerFilter.to)
         ? `Period: ${state.ledgerFilter.from || 'Start'} to ${state.ledgerFilter.to || 'Today'}`
@@ -667,11 +789,18 @@
           </table>
         </div>
       `;
+      const prevTitle = document.title;
+      const safeName = (p.name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_');
+      document.title = `${safeName}_Ledger_${todayStr()}`;
       document.body.classList.add('printing-invoice');
       window.print();
-      setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
+      setTimeout(() => {
+        document.body.classList.remove('printing-invoice');
+        document.title = prevTitle;
+      }, 500);
     });
     document.getElementById('led-pay').addEventListener('click', () => openPaymentModal(isSup ? 'SupplierPayment' : 'Recovery', partyId));
+    document.getElementById('led-rcv')?.addEventListener('click', () => navigate('new_receiving', { partyId }));
     document.getElementById('led-bill').addEventListener('click', () => navigate('new_bill', { billType: isSup ? 'Purchase' : 'JobWork', partyId }));
     document.getElementById('led-copy').addEventListener('click', async () => {
       const txt = `*Style Molded Furniture - ${p.party_type} Ledger*\nParty: ${p.name}\nTotal Bills: ${fmtRs(data.total_debit)}\nTotal Paid/Returned: ${fmtRs(data.total_credit)}\n*Balance: ${fmtRs(data.closing_balance)}*`;
@@ -877,10 +1006,12 @@
     const res = await api('raw_materials');
     state.rawMaterialItems = res.items || [];
     state.units = res.units || [];
+    const slips = res.slips || [];
     $content.innerHTML = `
       <div class="toolbar">
         <div class="tabs">
           <button class="tab-btn ${state.rmTab === 'entries' ? 'active' : ''}" data-rmtab="entries">Balances &amp; Entries</button>
+          <button class="tab-btn ${state.rmTab === 'slips' ? 'active' : ''}" data-rmtab="slips">Receiving Slips (${slips.length})</button>
           <button class="tab-btn ${state.rmTab === 'catalog' ? 'active' : ''}" data-rmtab="catalog">Saved Raw Materials (${state.rawMaterialItems.length})</button>
           <button class="tab-btn ${state.rmTab === 'units' ? 'active' : ''}" data-rmtab="units">Units (1 Bag = ? KG) (${state.units.length})</button>
         </div>
@@ -888,12 +1019,41 @@
           <button class="btn btn-outline" id="btn-add-unit">+ Add Unit</button>
           <button class="btn btn-outline" id="btn-rm-catalog">+ Save Raw Material</button>
           <button class="btn btn-outline" id="btn-scrap-out">+ Scrap / Waste Out (KG)</button>
-          <button class="btn btn-primary" id="btn-mat-in">+ Raw Material In (KG / Bags)</button>
+          <button class="btn btn-outline" id="btn-mat-in">+ Quick Material In</button>
+          <button class="btn btn-primary" id="btn-new-rcv">+ Receiving Slip (Gate Pass)</button>
         </div>
       </div>
 
       ${
-        state.rmTab === 'units'
+        state.rmTab === 'slips'
+          ? `<div class="card">
+              <div class="card-header"><span class="card-title">Material Receiving Slips / Gate Passes</span></div>
+              <div class="table-wrap">
+                <table class="dt-table">
+                  <thead><tr><th>Slip #</th><th>Date</th><th>Party / Client</th><th>Vehicle / Bilty</th><th>Items (Dana / Color)</th><th class="text-right">Total Weight</th><th class="text-right">Action</th></tr></thead>
+                  <tbody>
+                    ${slips
+                      .map(
+                        (s) => `<tr>
+                          <td><strong>${esc(s.slip_no)}</strong></td>
+                          <td>${esc(s.slip_date)}</td>
+                          <td><strong>${esc(s.party_name)}</strong><div class="party-meta">${esc(s.party_city || '')}</div></td>
+                          <td>${esc(s.vehicle_no || '-')}</td>
+                          <td>${(s.items || []).map((it) => `<span class="ss-tag" style="margin:2px 2px 2px 0">${esc(it.material_name)}${it.color ? ' (' + esc(it.color) + ')' : ''}: ${it.weight_kg} kg</span>`).join('')}</td>
+                          <td class="text-right"><strong class="amt-credit">${Number(s.total_weight_kg || 0)} kg</strong></td>
+                          <td class="text-right" style="white-space:nowrap">
+                            <button class="btn btn-outline btn-sm" data-print-slip="${s.id}">🖨️ Print</button>
+                            <button class="btn btn-outline btn-sm" data-pdf-slip="${s.id}">📄 PDF</button>
+                            <button class="btn btn-danger btn-sm" data-del-slip="${s.id}">Del</button>
+                          </td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : state.rmTab === 'units'
           ? `<div class="card">
               <div class="card-header"><span class="card-title">Unit Management (e.g. 1 Bag = 25 KG)</span></div>
               <div class="table-wrap">
@@ -978,7 +1138,7 @@
                           <td>${esc(e.entry_date)}</td>
                           <td><span class="badge ${e.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${e.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
                           <td><strong>${esc(e.party_name)}</strong></td>
-                          <td><span class="ss-tag">${esc(e.material_name)}</span></td>
+                          <td><span class="ss-tag">${esc(e.material_name)}${e.color ? ' (' + esc(e.color) + ')' : ''}</span>${e.slip_no ? `<div class="party-meta">${esc(e.slip_no)}</div>` : ''}</td>
                           <td class="text-right">${e.unit_qty > 0 && e.unit_name ? `${e.unit_qty} × ${esc(e.unit_name)}` : (e.bags || '-')}</td>
                           <td class="text-right"><strong>${e.weight_kg} kg</strong></td>
                           <td>${esc(e.notes || '-')}</td>
@@ -1001,7 +1161,22 @@
     document.getElementById('btn-add-unit').addEventListener('click', () => openUnitModal());
     document.getElementById('btn-rm-catalog').addEventListener('click', () => openRawMaterialItemModal());
     document.getElementById('btn-mat-in').addEventListener('click', () => openRawMaterialModal('MaterialIn'));
+    document.getElementById('btn-new-rcv').addEventListener('click', () => navigate('new_receiving'));
     document.getElementById('btn-scrap-out').addEventListener('click', () => openRawMaterialModal('ScrapOut'));
+    $content.querySelectorAll('[data-print-slip]').forEach((b) =>
+      b.addEventListener('click', () => printReceivingSlip(slips.find((x) => x.id === Number(b.dataset.printSlip))))
+    );
+    $content.querySelectorAll('[data-pdf-slip]').forEach((b) =>
+      b.addEventListener('click', () => downloadReceivingSlipPdf(slips.find((x) => x.id === Number(b.dataset.pdfSlip))))
+    );
+    $content.querySelectorAll('[data-del-slip]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!confirm('Delete this receiving slip and all its material entries?')) return;
+        await api('delete_receiving_slip', { method: 'POST', body: { id: Number(b.dataset.delSlip) } });
+        showToast('Receiving slip deleted');
+        renderRawMaterial();
+      })
+    );
     $content.querySelectorAll('[data-rm-in]').forEach((b) =>
       b.addEventListener('click', () => openRawMaterialModal('MaterialIn', Number(b.dataset.rmIn)))
     );
@@ -1039,6 +1214,369 @@
       })
     );
     initDataTables($content);
+  }
+
+  function printReceivingSlip(s) {
+    if (!s) return;
+    $printArea.innerHTML = `
+      <div class="excel-sheet">
+        <div class="excel-head">
+          <div>
+            <h1>STYLE MOLDED FURNITURE</h1>
+            <p>Plastic Chairs Molding &amp; Factory ERP</p>
+          </div>
+          <div style="text-align:right">
+            <div><strong>RAW MATERIAL RECEIVING SLIP / GATE PASS: ${esc(s.slip_no)}</strong></div>
+            <p>Date: ${esc(s.slip_date)}${s.vehicle_no ? ' • Vehicle/Bilty: ' + esc(s.vehicle_no) : ''}</p>
+          </div>
+        </div>
+        <div class="excel-meta">
+          <strong>Received From (Party):</strong> ${esc(s.party_name)}
+          ${s.party_city ? ' • ' + esc(s.party_city) : ''}
+          ${s.party_phone ? ' • ' + esc(s.party_phone) : ''}
+          ${s.party_address ? '<br>Address: ' + esc(s.party_address) : ''}
+        </div>
+        <table class="excel-grid">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Material / Dana</th>
+              <th>Color / Shade</th>
+              <th>Unit</th>
+              <th class="text-right">Qty / Units</th>
+              <th class="text-right">Weight (KG)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${(s.items || [])
+              .map(
+                (it, idx) => `<tr>
+                  <td class="excel-nowrap">${idx + 1}</td>
+                  <td>${esc(it.material_name)}</td>
+                  <td>${esc(it.color || '-')}</td>
+                  <td>${esc(it.unit_name || 'KG')}</td>
+                  <td class="text-right excel-nowrap">${Number(it.unit_qty || 0)}</td>
+                  <td class="text-right excel-nowrap"><strong>${Number(it.weight_kg || 0)} kg</strong></td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colspan="4">TOTAL (${(s.items || []).length} items)</td>
+              <td class="text-right excel-nowrap">${Number(s.total_units || 0)}</td>
+              <td class="text-right excel-nowrap">${Number(s.total_weight_kg || 0)} kg</td>
+            </tr>
+          </tfoot>
+        </table>
+        ${s.notes ? `<div style="margin-top:8px;font-size:11px"><strong>Notes / Remarks:</strong> ${esc(s.notes)}</div>` : ''}
+        <div class="excel-sign">
+          <span>Storekeeper / Gate Signature</span>
+          <span>Party / Driver Signature</span>
+        </div>
+      </div>
+    `;
+    const prevTitle = document.title;
+    document.title = `${(s.slip_no || 'Receiving_Slip').replace(/[^a-zA-Z0-9_-]+/g, '_')}`;
+    document.body.classList.add('printing-invoice');
+    window.print();
+    setTimeout(() => {
+      document.body.classList.remove('printing-invoice');
+      document.title = prevTitle;
+    }, 500);
+  }
+
+  function downloadReceivingSlipPdf(s) {
+    if (!s) return;
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+      showToast('PDF library still loading, please use Print -> Save as PDF');
+      return;
+    }
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+    doc.setFontSize(14);
+    doc.setFont('helvetica', 'bold');
+    doc.text('STYLE MOLDED FURNITURE — RECEIVING SLIP / GATE PASS', 40, 42);
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`Slip #: ${s.slip_no}   |   Date: ${s.slip_date}${s.vehicle_no ? '   |   Vehicle/Bilty: ' + s.vehicle_no : ''}`, 40, 60);
+    doc.text(`Party: ${s.party_name}${s.party_city ? ' (' + s.party_city + ')' : ''}${s.party_phone ? ' • ' + s.party_phone : ''}`, 40, 75);
+
+    doc.autoTable({
+      startY: 94,
+      head: [['#', 'Material / Dana', 'Color / Shade', 'Unit', 'Qty', 'Weight (KG)']],
+      body: (s.items || []).map((it, i) => [
+        String(i + 1),
+        it.material_name || '',
+        it.color || '-',
+        it.unit_name || 'KG',
+        String(Number(it.unit_qty || 0)),
+        `${Number(it.weight_kg || 0)} kg`,
+      ]),
+      foot: [['', `TOTAL (${(s.items || []).length} items)`, '', '', String(Number(s.total_units || 0)), `${Number(s.total_weight_kg || 0)} kg`]],
+      styles: { fontSize: 9, cellPadding: 5 },
+      headStyles: { fillColor: [15, 118, 110], textColor: 255, fontStyle: 'bold' },
+      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+      columnStyles: {
+        0: { cellWidth: 28 },
+        4: { halign: 'right', cellWidth: 55 },
+        5: { halign: 'right', cellWidth: 75 },
+      },
+      margin: { left: 40, right: 40 },
+    });
+
+    if (s.notes) {
+      const y = (doc.lastAutoTable?.finalY || 160) + 20;
+      doc.setFontSize(9);
+      doc.text(`Notes: ${s.notes}`, 40, y);
+    }
+    const safeParty = (s.party_name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const fileName = `${s.slip_no}_${safeParty}.pdf`;
+    doc.save(fileName);
+    showToast(`Downloaded ${fileName}`);
+  }
+
+  async function renderNewReceiving(opts = {}) {
+    await ensureLookups();
+    const rmRes = await api('raw_materials');
+    state.rawMaterialItems = rmRes.items || [];
+    state.units = rmRes.units || [];
+
+    const partyList = state.parties.filter((p) => p.party_type === 'Customer');
+    let selectedPartyId = opts.partyId ? Number(opts.partyId) : null;
+    const preParty = partyList.find((p) => p.id === selectedPartyId) || null;
+    const defaultUnit = state.units.find((u) => Number(u.kg_per_unit) === 25) || state.units[0];
+
+    $content.innerHTML = `
+      <div class="toolbar no-print">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-outline btn-sm" id="nr-back">← Back to Raw Material</button>
+          <span class="badge badge-teal">Gate Pass / Material Receiving Invoice</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label style="font-size:12.5px;font-weight:600;color:var(--muted)">Slip #:</label>
+          <input class="input" id="nr-slip-no" placeholder="Auto (RCV-...)" style="width:150px" />
+          <label style="font-size:12.5px;font-weight:600;color:var(--muted)">Date:</label>
+          <input class="input" type="date" id="nr-date" value="${todayStr()}" style="width:auto" />
+        </div>
+      </div>
+
+      <form id="nr-form" class="bill-builder-grid">
+        <div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">1. Select Party / Client (Searchable)</span></div>
+            <div class="card-body">
+              <div id="nr-party-ss"></div>
+              <div id="nr-party-info" class="party-meta" style="margin-top:8px">
+                ${preParty ? `${esc(preParty.city)} • ${esc(preParty.phone)} • Remaining Dana: <strong>${Number(preParty.material_balance_kg || 0)} kg</strong>` : 'Search party / client by name, city, or phone...'}
+              </div>
+            </div>
+          </div>
+
+          <div class="card bill-items-card">
+            <div class="card-header">
+              <span class="card-title">2. Received Materials (Dana, Color / Masterbatch, etc.)</span>
+              <button type="button" class="btn btn-outline btn-sm" id="nr-add-row">+ Add Row</button>
+            </div>
+            <div class="card-body" style="padding-bottom:8px">
+              <div style="margin-bottom:12px">
+                <div id="nr-quick-mat-ss"></div>
+              </div>
+              <div class="table-wrap" style="padding:0">
+                <table class="plain-table">
+                  <thead>
+                    <tr>
+                      <th style="min-width:200px">Material / Dana</th>
+                      <th style="width:130px">Color / Shade</th>
+                      <th style="width:150px">Unit</th>
+                      <th class="text-right" style="width:90px">Qty / Units</th>
+                      <th class="text-right" style="width:110px">Weight (KG)</th>
+                      <th style="width:40px"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="nr-rows"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="position:sticky;top:74px">
+          <div class="card-header"><span class="card-title">3. Receiving Slip Summary</span></div>
+          <div class="card-body">
+            <div style="display:flex;justify-content:space-between;margin-bottom:10px;font-size:14px">
+              <span>Total Units / Bags</span>
+              <strong id="nr-total-units">0</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;padding:12px;background:var(--primary-soft);color:var(--primary-dark);border-radius:10px;margin-bottom:14px;font-size:17px">
+              <strong>Total Weight</strong>
+              <strong id="nr-total-kg">0 kg</strong>
+            </div>
+            <div class="form-group" style="margin-bottom:10px">
+              <label>Vehicle / Bilty / Gate Pass Ref</label>
+              <input class="input" id="nr-vehicle" placeholder="e.g. LHR-1234 / Bilty #45" />
+            </div>
+            <div class="form-group" style="margin-bottom:14px">
+              <label>Notes / Remarks</label>
+              <input class="input" id="nr-notes" placeholder="Optional remarks..." />
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <button type="submit" class="btn btn-primary" style="width:100%;padding:11px">💾 Save Receiving Slip</button>
+              <button type="button" id="nr-save-print" class="btn btn-outline" style="width:100%;padding:10px">🖨️ Save &amp; Print Gate Pass</button>
+            </div>
+          </div>
+        </div>
+      </form>
+    `;
+
+    createSearchSelect(document.getElementById('nr-party-ss'), {
+      placeholder: 'Search party by name or city...',
+      items: partyList,
+      getLabel: (p) => `${p.name} (${p.city || '-'})`,
+      getSub: (p) => `Dana Bal: ${Number(p.material_balance_kg || 0)} kg`,
+      value: selectedPartyId,
+      onSelect: (p) => {
+        selectedPartyId = p ? p.id : null;
+        document.getElementById('nr-party-info').innerHTML = p
+          ? `${esc(p.city)} • ${esc(p.phone)} • Remaining Dana: <strong>${Number(p.material_balance_kg || 0)} kg</strong>`
+          : 'Search party / client by name, city, or phone...';
+      },
+    });
+
+    const $rows = document.getElementById('nr-rows');
+    const recalcTotals = () => {
+      let totUnits = 0;
+      let totKg = 0;
+      $rows.querySelectorAll('tr').forEach((tr) => {
+        totUnits += Number(tr.querySelector('.nr-qty').value || 0);
+        totKg += Number(tr.querySelector('.nr-kg').value || 0);
+      });
+      document.getElementById('nr-total-units').textContent = String(Number(totUnits.toFixed(2)));
+      document.getElementById('nr-total-kg').textContent = `${Number(totKg.toFixed(2))} kg`;
+    };
+
+    const addReceivingRow = (matItem = null) => {
+      const tr = document.createElement('tr');
+      const matName = matItem ? matItem.name : (state.rawMaterialItems[0]?.name || 'PP Dana / Granules');
+      const matCat = matItem ? matItem.category : (state.rawMaterialItems[0]?.category || 'Polymer / Dana');
+      const initKg = defaultUnit ? Number(defaultUnit.kg_per_unit) : 25;
+      tr.innerHTML = `
+        <td>
+          <div class="nr-mat-ss"></div>
+          <input type="hidden" class="nr-mat-name" value="${esc(matName)}" />
+          <input type="hidden" class="nr-mat-cat" value="${esc(matCat)}" />
+        </td>
+        <td><input class="input nr-color" placeholder="e.g. White / Blue" /></td>
+        <td>
+          <select class="nr-unit">
+            ${state.units.map((u) => `<option value="${u.id}" data-kg="${u.kg_per_unit}" ${defaultUnit && u.id === defaultUnit.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+          </select>
+        </td>
+        <td><input class="input text-right nr-qty" type="number" step="0.5" min="0" value="1" /></td>
+        <td><input class="input text-right nr-kg" type="number" step="0.01" min="0.01" value="${initKg}" required /></td>
+        <td><button type="button" class="icon-btn nr-del" title="Remove">✕</button></td>
+      `;
+      $rows.appendChild(tr);
+
+      createSearchSelect(tr.querySelector('.nr-mat-ss'), {
+        placeholder: 'Material or type new...',
+        items: state.rawMaterialItems,
+        getLabel: (it) => it.name,
+        getTag: (it) => it.category,
+        value: matItem ? matItem.id : (state.rawMaterialItems[0]?.id || null),
+        allowCustom: true,
+        initialText: matName,
+        onSelect: (it, customText) => {
+          if (it) {
+            tr.querySelector('.nr-mat-name').value = it.name;
+            tr.querySelector('.nr-mat-cat').value = it.category;
+          } else if (customText !== undefined) {
+            tr.querySelector('.nr-mat-name').value = customText;
+          }
+        },
+      });
+
+      const recalcRowKg = () => {
+        const sel = tr.querySelector('.nr-unit');
+        const u = state.units.find((x) => x.id === Number(sel.value));
+        const qty = Number(tr.querySelector('.nr-qty').value || 0);
+        if (u && qty > 0) {
+          tr.querySelector('.nr-kg').value = (qty * Number(u.kg_per_unit)).toFixed(2).replace(/\.00$/, '');
+        }
+        recalcTotals();
+      };
+
+      tr.querySelector('.nr-unit').addEventListener('change', recalcRowKg);
+      tr.querySelector('.nr-qty').addEventListener('input', recalcRowKg);
+      tr.querySelector('.nr-kg').addEventListener('input', recalcTotals);
+      tr.querySelector('.nr-del').addEventListener('click', () => {
+        tr.remove();
+        recalcTotals();
+      });
+
+      recalcTotals();
+    };
+
+    createSearchSelect(document.getElementById('nr-quick-mat-ss'), {
+      placeholder: '⚡ Quick-add saved material (PP Dana, Masterbatch, etc.)...',
+      items: state.rawMaterialItems,
+      getLabel: (it) => it.name,
+      getTag: (it) => it.category,
+      onSelect: (it) => {
+        if (it) addReceivingRow(it);
+      },
+    });
+
+    addReceivingRow();
+
+    document.getElementById('nr-back').addEventListener('click', () => navigate('raw_material'));
+    document.getElementById('nr-add-row').addEventListener('click', () => addReceivingRow());
+
+    const submitReceiving = async (andPrint = false) => {
+      if (!selectedPartyId) {
+        showToast('Please select a Party / Client first');
+        return;
+      }
+      const items = [];
+      $rows.querySelectorAll('tr').forEach((tr) => {
+        const matName = tr.querySelector('.nr-mat-name').value.trim();
+        const matCat = tr.querySelector('.nr-mat-cat').value.trim();
+        const color = tr.querySelector('.nr-color').value.trim();
+        const unitId = tr.querySelector('.nr-unit').value ? Number(tr.querySelector('.nr-unit').value) : null;
+        const unitQty = Number(tr.querySelector('.nr-qty').value || 0);
+        const weightKg = Number(tr.querySelector('.nr-kg').value || 0);
+        if (matName && weightKg > 0) {
+          items.push({ material_name: matName, material_category: matCat, color, unit_id: unitId, unit_qty: unitQty, weight_kg: weightKg });
+        }
+      });
+      if (!items.length) {
+        showToast('Add at least one material with positive weight (KG)');
+        return;
+      }
+      const res = await api('create_receiving_slip', {
+        method: 'POST',
+        body: {
+          party_id: selectedPartyId,
+          slip_date: document.getElementById('nr-date').value,
+          slip_no: document.getElementById('nr-slip-no').value.trim(),
+          vehicle_no: document.getElementById('nr-vehicle').value.trim(),
+          notes: document.getElementById('nr-notes').value.trim(),
+          items,
+        },
+      });
+      showToast(`Receiving Slip ${res.slip.slip_no} saved!`);
+      state.rmTab = 'slips';
+      if (andPrint) {
+        printReceivingSlip(res.slip);
+      }
+      navigate('raw_material');
+    };
+
+    document.getElementById('nr-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitReceiving(false);
+    });
+    document.getElementById('nr-save-print').addEventListener('click', () => submitReceiving(true));
   }
 
   function openUnitModal(u = null) {

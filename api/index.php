@@ -847,10 +847,11 @@ try {
         /* ---------------- RAW MATERIAL & SCRAP (KG / BAGS) ---------------- */
         case 'raw_materials': {
             $entries = $pdo->query("
-                SELECT rm.*, p.name AS party_name, p.city AS party_city, u.name AS unit_name, u.short_code AS unit_short
+                SELECT rm.*, p.name AS party_name, p.city AS party_city, u.name AS unit_name, u.short_code AS unit_short, rs.slip_no
                 FROM raw_material_entries rm
                 JOIN parties p ON p.id = rm.party_id
                 LEFT JOIN units u ON u.id = rm.unit_id
+                LEFT JOIN receiving_slips rs ON rs.id = rm.slip_id
                 ORDER BY rm.entry_date DESC, rm.id DESC
             ")->fetchAll();
             $parties = $pdo->query("SELECT id, name, city FROM parties WHERE party_type='Customer' ORDER BY name ASC")->fetchAll();
@@ -861,7 +862,152 @@ try {
             }
             $items = $pdo->query("SELECT * FROM raw_material_items ORDER BY name ASC")->fetchAll();
             $units = $pdo->query("SELECT * FROM units ORDER BY kg_per_unit ASC, name ASC")->fetchAll();
-            json_response(['entries' => $entries, 'summary' => $summary, 'items' => $items, 'units' => $units]);
+            $slips = $pdo->query("
+                SELECT rs.*, p.name AS party_name, p.city AS party_city, p.phone AS party_phone, p.address AS party_address
+                FROM receiving_slips rs
+                JOIN parties p ON p.id = rs.party_id
+                ORDER BY rs.slip_date DESC, rs.id DESC
+            ")->fetchAll();
+            $slipItemsStmt = $pdo->prepare("
+                SELECT rm.*, u.name AS unit_name, u.short_code AS unit_short, u.kg_per_unit
+                FROM raw_material_entries rm
+                LEFT JOIN units u ON u.id = rm.unit_id
+                WHERE rm.slip_id = ?
+                ORDER BY rm.id ASC
+            ");
+            foreach ($slips as &$sl) {
+                $slipItemsStmt->execute([(int)$sl['id']]);
+                $sl['items'] = $slipItemsStmt->fetchAll();
+            }
+            unset($sl);
+            json_response(['entries' => $entries, 'summary' => $summary, 'items' => $items, 'units' => $units, 'slips' => $slips]);
+        }
+
+        case 'receiving_slips': {
+            $slips = $pdo->query("
+                SELECT rs.*, p.name AS party_name, p.city AS party_city, p.phone AS party_phone, p.address AS party_address
+                FROM receiving_slips rs
+                JOIN parties p ON p.id = rs.party_id
+                ORDER BY rs.slip_date DESC, rs.id DESC
+            ")->fetchAll();
+            $slipItemsStmt = $pdo->prepare("
+                SELECT rm.*, u.name AS unit_name, u.short_code AS unit_short, u.kg_per_unit
+                FROM raw_material_entries rm
+                LEFT JOIN units u ON u.id = rm.unit_id
+                WHERE rm.slip_id = ?
+                ORDER BY rm.id ASC
+            ");
+            foreach ($slips as &$sl) {
+                $slipItemsStmt->execute([(int)$sl['id']]);
+                $sl['items'] = $slipItemsStmt->fetchAll();
+            }
+            unset($sl);
+            json_response(['slips' => $slips]);
+        }
+
+        case 'create_receiving_slip': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $partyId = (int)($in['party_id'] ?? 0);
+            $slipDate = trim((string)($in['slip_date'] ?? date('Y-m-d')));
+            $slipNo = trim((string)($in['slip_no'] ?? ''));
+            $vehicleNo = trim((string)($in['vehicle_no'] ?? ''));
+            $notes = trim((string)($in['notes'] ?? ''));
+            $items = $in['items'] ?? [];
+
+            if ($partyId <= 0 || !is_array($items) || count($items) === 0) {
+                json_response(['error' => 'Party and at least one receiving item are required'], 422);
+            }
+
+            $pdo->beginTransaction();
+            try {
+                if ($slipNo === '') {
+                    $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM receiving_slips")->fetchColumn();
+                    $slipNo = sprintf('RCV-%s-%04d', date('Y'), $nextNum);
+                }
+
+                $totalUnits = 0.0;
+                $totalWeightKg = 0.0;
+                $clean = [];
+                foreach ($items as $it) {
+                    $matName = trim((string)($it['material_name'] ?? ''));
+                    $matCat = trim((string)($it['material_category'] ?? 'Polymer / Dana'));
+                    $color = trim((string)($it['color'] ?? ''));
+                    $unitId = !empty($it['unit_id']) ? (int)$it['unit_id'] : null;
+                    $unitQty = max(0.0, (float)($it['unit_qty'] ?? 0));
+                    $weightKg = (float)($it['weight_kg'] ?? 0);
+                    if ($weightKg <= 0 && $unitId && $unitQty > 0) {
+                        $stmtU = $pdo->prepare("SELECT kg_per_unit FROM units WHERE id=?");
+                        $stmtU->execute([$unitId]);
+                        $kgPer = (float)$stmtU->fetchColumn();
+                        $weightKg = $unitQty * $kgPer;
+                    }
+                    if ($matName === '' || $weightKg <= 0) {
+                        throw new RuntimeException('Each item must have a material name and positive weight (KG)');
+                    }
+                    $totalUnits += $unitQty;
+                    $totalWeightKg += $weightKg;
+                    $clean[] = [$matName, $matCat, $color, $unitId, $unitQty, $weightKg];
+                }
+
+                $pdo->prepare("INSERT INTO receiving_slips (slip_no, party_id, slip_date, vehicle_no, total_units, total_weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
+                    ->execute([$slipNo, $partyId, $slipDate, $vehicleNo, $totalUnits, $totalWeightKg, $notes, $user['id']]);
+                $slipId = (int)$pdo->lastInsertId();
+
+                $chkMat = $pdo->prepare("SELECT id FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
+                $insMat = $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)");
+                $insEntry = $pdo->prepare("INSERT INTO raw_material_entries (party_id, slip_id, entry_type, entry_date, material_name, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,'MaterialIn',?,?,?,?,?,?,?,?,?)");
+
+                $itemNotes = $slipNo . ($vehicleNo !== '' ? ' • ' . $vehicleNo : '') . ($notes !== '' ? ' • ' . $notes : '');
+                foreach ($clean as [$matName, $matCat, $color, $unitId, $unitQty, $weightKg]) {
+                    $chkMat->execute([$matName]);
+                    if (!$chkMat->fetchColumn()) {
+                        $insMat->execute([$matName, $matCat !== '' ? $matCat : 'Polymer / Dana']);
+                    }
+                    $insEntry->execute([$partyId, $slipId, $slipDate, $matName, $color, $unitId, $unitQty, $unitQty, $weightKg, $itemNotes, $user['id']]);
+                }
+
+                $pdo->commit();
+
+                $stmtSlip = $pdo->prepare("
+                    SELECT rs.*, p.name AS party_name, p.city AS party_city, p.phone AS party_phone, p.address AS party_address
+                    FROM receiving_slips rs
+                    JOIN parties p ON p.id = rs.party_id
+                    WHERE rs.id = ?
+                ");
+                $stmtSlip->execute([$slipId]);
+                $slip = $stmtSlip->fetch();
+                $stmtItems = $pdo->prepare("
+                    SELECT rm.*, u.name AS unit_name, u.short_code AS unit_short, u.kg_per_unit
+                    FROM raw_material_entries rm
+                    LEFT JOIN units u ON u.id = rm.unit_id
+                    WHERE rm.slip_id = ?
+                    ORDER BY rm.id ASC
+                ");
+                $stmtItems->execute([$slipId]);
+                $slip['items'] = $stmtItems->fetchAll();
+                json_response(['slip' => $slip], 201);
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                json_response(['error' => $e->getMessage()], 422);
+            }
+        }
+
+        case 'delete_receiving_slip': {
+            require_role(['Admin', 'Manager', 'Accountant']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $id = (int)(get_json_input()['id'] ?? 0);
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare("DELETE FROM raw_material_entries WHERE slip_id=?")->execute([$id]);
+                $pdo->prepare("DELETE FROM receiving_slips WHERE id=?")->execute([$id]);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                json_response(['error' => $e->getMessage()], 422);
+            }
+            json_response(['ok' => true]);
         }
 
         case 'units': {
@@ -935,6 +1081,7 @@ try {
             $entryDate = trim((string)($in['entry_date'] ?? date('Y-m-d')));
             $materialName = trim((string)($in['material_name'] ?? 'PP Dana / Granules'));
             $materialCat = trim((string)($in['material_category'] ?? ($entryType === 'ScrapOut' ? 'Scrap / Waste' : 'Polymer / Dana')));
+            $color = trim((string)($in['color'] ?? ''));
             $unitId = !empty($in['unit_id']) ? (int)$in['unit_id'] : null;
             $unitQty = max(0.0, (float)($in['unit_qty'] ?? 0));
             $bags = max(0.0, (float)($in['bags'] ?? $unitQty));
@@ -955,8 +1102,8 @@ try {
                 $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$materialName, $materialCat]);
             }
 
-            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                ->execute([$partyId, $entryType, $entryDate, $materialName, $unitId, $unitQty, $bags, $weightKg, $notes, $user['id']]);
+            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+                ->execute([$partyId, $entryType, $entryDate, $materialName, $color, $unitId, $unitQty, $bags, $weightKg, $notes, $user['id']]);
             json_response(['ok' => true]);
         }
 
