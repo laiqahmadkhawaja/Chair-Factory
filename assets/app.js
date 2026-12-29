@@ -1264,6 +1264,7 @@
                     <td class="text-right"><strong>${fmtRs(b.total_amount)}</strong></td>
                     <td class="text-right">${b.returned_amount > 0 ? `<span class="badge badge-red">-${fmtRs(b.returned_amount)}</span>` : '-'}</td>
                     <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-outline btn-sm" data-edit-bill="${b.id}">✏️ Edit</button>
                       <button class="btn btn-outline btn-sm" data-print-bill="${b.id}">🖨️ Print</button>
                       <button class="btn btn-outline btn-sm" data-ret-bill="${b.id}">↩ Return</button>
                       <button class="btn btn-danger btn-sm" data-del-bill="${b.id}">Del</button>
@@ -1286,6 +1287,12 @@
     document.getElementById('btn-new-sale').addEventListener('click', () => navigate('new_bill', { billType: 'JobWork' }));
     document.getElementById('btn-new-purchase').addEventListener('click', () => navigate('new_bill', { billType: 'Purchase' }));
 
+    $content.querySelectorAll('[data-edit-bill]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const b = res.bills.find((x) => x.id === Number(btn.dataset.editBill));
+        if (b) navigate('new_bill', { editBill: b, billType: b.bill_type, partyId: b.party_id });
+      })
+    );
     $content.querySelectorAll('[data-print-bill]').forEach((btn) =>
       btn.addEventListener('click', () => printBill(res.bills.find((x) => x.id === Number(btn.dataset.printBill))))
     );
@@ -2596,8 +2603,11 @@
 
   async function renderNewBill(opts = {}) {
     await ensureLookups();
-    let billType = ['JobWork', 'Sale', 'Purchase'].includes(opts.billType) ? opts.billType : 'JobWork';
-    let selectedPartyId = opts.partyId || null;
+    const editBill = opts.editBill || null;
+    let billType = editBill
+      ? editBill.bill_type
+      : (['JobWork', 'Sale', 'Purchase'].includes(opts.billType) ? opts.billType : 'JobWork');
+    let selectedPartyId = editBill ? Number(editBill.party_id) : (opts.partyId || null);
 
     const getRate = (pr) => (billType === 'JobWork' ? Number(pr.molding_rate || pr.unit_price || 0) : (billType === 'Purchase' ? Number(pr.purchase_price || 0) : Number(pr.unit_price || 0)));
 
@@ -2610,6 +2620,7 @@
         <div class="toolbar no-print">
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
             <button class="btn btn-outline btn-sm" id="nb-back">← Back to Bills</button>
+            ${editBill ? `<span class="badge badge-amber">Editing ${esc(editBill.bill_no)}</span>` : ''}
             <div class="tabs">
               <button class="tab-btn ${billType === 'JobWork' ? 'active' : ''}" data-nbtype="JobWork">Molding / Per-Stroke</button>
               <button class="tab-btn ${billType === 'Sale' ? 'active' : ''}" data-nbtype="Sale">Sales Bill</button>
@@ -2618,7 +2629,7 @@
           </div>
           <div style="display:flex;gap:8px;align-items:center">
             <label style="font-size:12.5px;font-weight:600;color:var(--muted)">Date:</label>
-            <input class="input" type="date" id="nb-date" value="${todayStr()}" style="width:auto" />
+            <input class="input" type="date" id="nb-date" value="${esc(editBill ? editBill.bill_date : todayStr())}" style="width:auto" />
           </div>
         </div>
 
@@ -2684,11 +2695,11 @@
               <div class="form-grid" style="margin-bottom:6px">
                 <div class="form-group">
                   <label>Items Weight (KG)</label>
-                  <input class="input" type="number" step="0.01" min="0" id="nb-weight-kg" value="0" placeholder="Auto or manual KG" />
+                  <input class="input" type="text" inputmode="decimal" id="nb-weight-kg" value="${editBill ? Number(editBill.weight_kg || 0) : 0}" placeholder="Auto or manual KG" />
                 </div>
                 <div class="form-group">
                   <label>Scrap / Waste (KG)</label>
-                  <input class="input" type="number" step="0.01" min="0" id="nb-scrap-kg" value="0" placeholder="Optional" />
+                  <input class="input" type="text" inputmode="decimal" id="nb-scrap-kg" value="${editBill ? Number(editBill.scrap_kg || 0) : 0}" placeholder="Optional" />
                 </div>
               </div>
               <div style="display:flex;justify-content:space-between;margin-bottom:10px;padding:7px 10px;background:var(--bg);border-radius:8px;font-size:13px">
@@ -2697,27 +2708,27 @@
               </div>
               <div class="form-group" style="margin-bottom:10px">
                 <label>Discount (Rs.)</label>
-                <input class="input" type="number" min="0" id="nb-discount" value="0" />
+                <input class="input" type="number" min="0" id="nb-discount" value="${editBill ? Number(editBill.discount || 0) : 0}" />
               </div>
               <div style="display:flex;justify-content:space-between;padding:12px;background:var(--primary-soft);color:var(--primary-dark);border-radius:10px;margin-bottom:14px;font-size:17px">
                 <strong>Net Total</strong>
                 <strong id="nb-net">Rs. 0</strong>
               </div>
-              <div class="form-group" style="margin-bottom:10px">
+              <div class="form-group ${editBill ? 'hidden' : ''}" style="margin-bottom:10px">
                 <label>${billType === 'Purchase' ? 'Paid Now (Rs.)' : 'Cash / Advance Received (Rs.)'}</label>
                 <input class="input" type="number" min="0" id="nb-paid" value="0" />
               </div>
-              <div class="form-group" style="margin-bottom:10px">
+              <div class="form-group ${editBill ? 'hidden' : ''}" style="margin-bottom:10px">
                 <label>Account (if paid/received now)</label>
                 <select id="nb-account">${state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
               </div>
               <div class="form-group" style="margin-bottom:14px">
                 <label>Notes / Bilty / Transport</label>
-                <input class="input" id="nb-notes" placeholder="Optional remarks..." />
+                <input class="input" id="nb-notes" value="${esc(editBill?.notes || '')}" placeholder="Optional remarks..." />
               </div>
               <div style="display:flex;flex-direction:column;gap:8px">
-                <button type="submit" class="btn btn-primary" style="width:100%;padding:11px">💾 Save Bill &amp; Update Ledger</button>
-                <button type="button" id="nb-save-print" class="btn btn-outline" style="width:100%;padding:10px">🖨️ Save &amp; Print Invoice</button>
+                <button type="submit" class="btn btn-primary" style="width:100%;padding:11px">${editBill ? '💾 Update Bill &amp; Ledger' : '💾 Save Bill &amp; Update Ledger'}</button>
+                <button type="button" id="nb-save-print" class="btn btn-outline" style="width:100%;padding:10px">${editBill ? '🖨️ Update &amp; Print Invoice' : '🖨️ Save &amp; Print Invoice'}</button>
               </div>
             </div>
           </div>
@@ -2774,16 +2785,17 @@
         document.getElementById('nb-net').textContent = fmtRs(Math.max(0, sub - disc));
       };
 
-      const addRow = (prod = null, qtyVal = 100, focusQty = false) => {
+      const addRow = (prod = null, qtyVal = 100, focusQty = false, avgWtVal = 0, priceVal = null) => {
         const tr = document.createElement('tr');
-        const rate = prod ? getRate(prod) : 0;
+        const rate = priceVal !== null ? Number(priceVal) : (prod ? getRate(prod) : 0);
+        const avgStr = avgWtVal > 0 ? String(Number(avgWtVal)) : '';
         tr.innerHTML = `
           <td><div class="nb-row-prod"></div></td>
           <td class="text-right nb-stk">${prod ? (billType === 'JobWork' ? esc(prod.color) : prod.stock_qty + ' pcs') : '-'}</td>
-          <td><input type="number" class="input nb-qty text-right" min="1" value="${qtyVal}" required /></td>
-          <td><input type="number" class="input nb-avgwt text-right" step="0.001" min="0" value="0" placeholder="e.g. 2.6" /></td>
-          <td class="text-right nb-row-wt">-</td>
-          <td><input type="number" class="input nb-price text-right" min="0" value="${rate}" required /></td>
+          <td><input type="text" inputmode="numeric" class="input nb-qty text-right" style="min-width:74px" value="${qtyVal}" required /></td>
+          <td><input type="text" inputmode="decimal" class="input nb-avgwt text-right" style="min-width:85px" value="${esc(avgStr)}" placeholder="e.g. 2.6" /></td>
+          <td class="text-right nb-row-wt" style="white-space:nowrap">-</td>
+          <td><input type="text" inputmode="decimal" class="input nb-price text-right" style="min-width:85px" value="${rate}" required /></td>
           <td class="text-right"><strong class="nb-lt">${fmtRs(qtyVal * rate)}</strong></td>
           <td class="text-right"><button type="button" class="icon-btn nb-del" tabindex="-1">✕</button></td>
         `;
@@ -2858,7 +2870,15 @@
         },
       });
 
-      addRow();
+      if (editBill && Array.isArray(editBill.items) && editBill.items.length > 0) {
+        editBill.items.forEach((it) => {
+          const pr = state.products.find((p) => p.id === Number(it.product_id)) || null;
+          addRow(pr, Number(it.qty || 1), false, Number(it.avg_weight_kg || 0), Number(it.unit_price || 0));
+        });
+        recalc();
+      } else {
+        addRow();
+      }
       document.getElementById('nb-add-row').addEventListener('click', () => addRow());
       document.getElementById('nb-discount').addEventListener('input', recalc);
       document.getElementById('nb-date').addEventListener('keydown', (e) => {
@@ -2951,13 +2971,14 @@
           weight_kg: Number(document.getElementById('nb-weight-kg').value || 0),
           scrap_kg: Number(document.getElementById('nb-scrap-kg').value || 0),
           discount: Number(document.getElementById('nb-discount').value || 0),
-          paid_amount: Number(document.getElementById('nb-paid').value || 0),
-          account_id: Number(document.getElementById('nb-account').value || 0),
+          paid_amount: editBill ? 0 : Number(document.getElementById('nb-paid').value || 0),
+          account_id: editBill ? 0 : Number(document.getElementById('nb-account').value || 0),
           notes: document.getElementById('nb-notes').value,
           items,
         };
-        const res = await api('create_bill', { method: 'POST', body: payload });
-        showToast(`${res.bill_no} saved!`);
+        if (editBill) payload.id = editBill.id;
+        const res = await api(editBill ? 'update_bill' : 'create_bill', { method: 'POST', body: payload });
+        showToast(`${res.bill_no} ${editBill ? 'updated' : 'saved'}!`);
         if (andPrint) {
           const billsRes = await api('bills', { params: { type: billType } });
           const created = billsRes.bills.find((b) => b.id === res.id);

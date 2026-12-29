@@ -786,6 +786,85 @@ try {
             }
         }
 
+        case 'update_bill': {
+            require_role(['Admin', 'Manager', 'Accountant', 'Operator']);
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $id = (int)($in['id'] ?? 0);
+            $bill = $pdo->query("SELECT * FROM bills WHERE id=$id")->fetch();
+            if (!$bill) json_response(['error' => 'Bill not found'], 404);
+
+            $billType = in_array($in['bill_type'] ?? '', ['JobWork', 'Sale', 'Purchase'], true) ? $in['bill_type'] : $bill['bill_type'];
+            $partyId = (int)($in['party_id'] ?? 0);
+            $billDate = trim((string)($in['bill_date'] ?? $bill['bill_date']));
+            $discount = max(0.0, (float)($in['discount'] ?? 0));
+            $weightKg = max(0.0, (float)($in['weight_kg'] ?? 0));
+            $scrapKg = max(0.0, (float)($in['scrap_kg'] ?? 0));
+            $notes = trim((string)($in['notes'] ?? ''));
+            $items = $in['items'] ?? [];
+
+            if ($partyId <= 0 || !is_array($items) || count($items) === 0) {
+                json_response(['error' => 'Party and at least one item are required'], 422);
+            }
+
+            $pdo->beginTransaction();
+            try {
+                // Reverse old stock effect
+                $oldItems = $pdo->query("SELECT product_id, qty FROM bill_items WHERE bill_id=$id")->fetchAll();
+                $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
+                $revStock = $bill['bill_type'] === 'Sale'
+                    ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
+                    : ($bill['bill_type'] === 'Purchase'
+                        ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
+                        : null);
+                if ($revStock) {
+                    foreach ($oldItems as $oi) $revStock->execute([$oi['qty'], $oi['product_id']]);
+                }
+
+                $pdo->prepare("DELETE FROM bill_items WHERE bill_id=?")->execute([$id]);
+
+                $subtotal = 0.0;
+                $sumRowWt = 0.0;
+                $clean = [];
+                foreach ($items as $it) {
+                    $pid = (int)($it['product_id'] ?? 0);
+                    $qty = (int)($it['qty'] ?? 0);
+                    $avgWt = max(0.0, (float)($it['avg_weight_kg'] ?? 0));
+                    $rowWt = round($qty * $avgWt, 2);
+                    $price = (float)($it['unit_price'] ?? 0);
+                    if ($pid <= 0 || $qty <= 0 || $price < 0) throw new RuntimeException('Invalid bill item');
+                    $lt = $qty * $price;
+                    $subtotal += $lt;
+                    $sumRowWt += $rowWt;
+                    $clean[] = [$pid, $qty, $avgWt, $rowWt, $price, $lt];
+                }
+                if ($weightKg <= 0 && $sumRowWt > 0) {
+                    $weightKg = round($sumRowWt, 2);
+                }
+                $total = max(0.0, $subtotal - $discount);
+
+                $pdo->prepare("UPDATE bills SET bill_type=?, party_id=?, bill_date=?, subtotal=?, discount=?, total_amount=?, weight_kg=?, scrap_kg=?, notes=? WHERE id=?")
+                    ->execute([$billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $id]);
+
+                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, unit_price, line_total) VALUES (?,?,?,?,?,?,?)");
+                $updStock = $billType === 'Sale'
+                    ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
+                    : ($billType === 'Purchase'
+                        ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
+                        : null);
+                foreach ($clean as $c) {
+                    $insItem->execute([$id, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5]]);
+                    if ($updStock) $updStock->execute([$c[1], $c[0]]);
+                }
+
+                $pdo->commit();
+                json_response(['ok' => true, 'id' => $id, 'bill_no' => $bill['bill_no']]);
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                json_response(['error' => $e->getMessage()], 422);
+            }
+        }
+
         case 'delete_bill': {
             require_role(['Admin', 'Manager']);
             if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
