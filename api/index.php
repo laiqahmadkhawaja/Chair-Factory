@@ -734,15 +734,22 @@ try {
             $pdo->beginTransaction();
             try {
                 $subtotal = 0.0;
+                $sumRowWt = 0.0;
                 $clean = [];
                 foreach ($items as $it) {
                     $pid = (int)($it['product_id'] ?? 0);
                     $qty = (int)($it['qty'] ?? 0);
+                    $avgWt = max(0.0, (float)($it['avg_weight_kg'] ?? 0));
+                    $rowWt = round($qty * $avgWt, 2);
                     $price = (float)($it['unit_price'] ?? 0);
                     if ($pid <= 0 || $qty <= 0 || $price < 0) throw new RuntimeException('Invalid bill item');
                     $lt = $qty * $price;
                     $subtotal += $lt;
-                    $clean[] = [$pid, $qty, $price, $lt];
+                    $sumRowWt += $rowWt;
+                    $clean[] = [$pid, $qty, $avgWt, $rowWt, $price, $lt];
+                }
+                if ($weightKg <= 0 && $sumRowWt > 0) {
+                    $weightKg = round($sumRowWt, 2);
                 }
                 $total = max(0.0, $subtotal - $discount);
                 $prefix = $billType === 'Purchase' ? 'PUR-' : ($billType === 'JobWork' ? 'JOB-' : 'INV-');
@@ -753,7 +760,7 @@ try {
                     ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $user['id']]);
                 $billId = (int)$pdo->lastInsertId();
 
-                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, unit_price, line_total) VALUES (?,?,?,?,?)");
+                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, unit_price, line_total) VALUES (?,?,?,?,?,?,?)");
                 $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
                 $updStock = $billType === 'Sale'
                     ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
@@ -761,7 +768,7 @@ try {
                         ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
                         : null);
                 foreach ($clean as $c) {
-                    $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3]]);
+                    $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5]]);
                     if ($updStock) $updStock->execute([$c[1], $c[0]]);
                 }
 

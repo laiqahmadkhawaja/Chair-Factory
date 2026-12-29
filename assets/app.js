@@ -1306,6 +1306,10 @@
   function printBill(b) {
     if (!b) return;
     const netAfterReturn = Number(b.total_amount) - Number(b.returned_amount || 0);
+    const itemsWt = Number(b.weight_kg || 0);
+    const scrapWt = Number(b.scrap_kg || 0);
+    const totalWtOut = Number((itemsWt + scrapWt).toFixed(2));
+    const hasRowWt = (b.items || []).some((it) => Number(it.avg_weight_kg || 0) > 0 || Number(it.row_weight_kg || 0) > 0);
     $printArea.innerHTML = `
       <div class="excel-sheet">
         <div class="excel-head">
@@ -1326,13 +1330,21 @@
             ${b.party_address ? '<br>' + esc(b.party_address) : ''}
           </div>
           <div style="text-align:right">
-            ${b.weight_kg > 0 ? `<div><strong>Weight Out:</strong> ${b.weight_kg} kg ${b.scrap_kg > 0 ? `• <strong>Scrap:</strong> ${b.scrap_kg} kg` : ''}</div>` : ''}
+            ${totalWtOut > 0 ? `<div><strong>Items Wt:</strong> ${itemsWt} kg ${scrapWt > 0 ? `• <strong>Scrap:</strong> ${scrapWt} kg` : ''} • <strong>Total Weight Out:</strong> ${totalWtOut} kg</div>` : ''}
             ${b.notes ? `<div><strong>Notes / Bilty:</strong> ${esc(b.notes)}</div>` : ''}
           </div>
         </div>
         <table class="excel-grid">
           <thead>
-            <tr><th>#</th><th>SKU</th><th>Chair Model / Item</th><th class="text-right">${b.bill_type === 'JobWork' ? 'Strokes / Pcs' : 'Qty'}</th><th class="text-right">${b.bill_type === 'JobWork' ? 'Per-Stroke Rate' : 'Rate'}</th><th class="text-right">Amount</th></tr>
+            <tr>
+              <th>#</th>
+              <th>SKU</th>
+              <th>Chair Model / Item</th>
+              <th class="text-right">${b.bill_type === 'JobWork' ? 'Strokes / Pcs' : 'Qty'}</th>
+              ${hasRowWt ? '<th class="text-right">Avg Wt (KG)</th><th class="text-right">Total Wt (KG)</th>' : ''}
+              <th class="text-right">${b.bill_type === 'JobWork' ? 'Per-Stroke Rate' : 'Rate'}</th>
+              <th class="text-right">Amount</th>
+            </tr>
           </thead>
           <tbody>
             ${b.items
@@ -1342,6 +1354,7 @@
                   <td class="excel-nowrap">${esc(it.sku)}</td>
                   <td>${esc(it.product_name)} (${esc(it.color)})</td>
                   <td class="text-right excel-nowrap">${it.qty}</td>
+                  ${hasRowWt ? `<td class="text-right excel-nowrap">${Number(it.avg_weight_kg || 0) > 0 ? Number(it.avg_weight_kg) : '-'}</td><td class="text-right excel-nowrap">${Number(it.row_weight_kg || 0) > 0 ? Number(it.row_weight_kg) + ' kg' : '-'}</td>` : ''}
                   <td class="text-right excel-nowrap">${fmtRs(it.unit_price)}</td>
                   <td class="text-right excel-nowrap">${fmtRs(it.line_total)}</td>
                 </tr>`
@@ -1350,6 +1363,9 @@
           </tbody>
         </table>
         <div class="excel-totals">
+          ${totalWtOut > 0 ? `<div><span>Items Weight:</span><span>${itemsWt} kg</span></div>` : ''}
+          ${scrapWt > 0 ? `<div><span>Scrap / Waste:</span><span>${scrapWt} kg</span></div>` : ''}
+          ${totalWtOut > 0 ? `<div><span><strong>Total Weight Out:</strong></span><span><strong>${totalWtOut} kg</strong></span></div>` : ''}
           <div><span>Subtotal:</span><span>${fmtRs(b.subtotal)}</span></div>
           <div><span>Discount:</span><span>-${fmtRs(b.discount)}</span></div>
           <div><span>Bill Total:</span><span>${fmtRs(b.total_amount)}</span></div>
@@ -2641,12 +2657,14 @@
                   <table class="plain-table">
                     <thead>
                       <tr>
-                        <th style="min-width:230px">Chair Model / Mold (Search SKU / Name)</th>
+                        <th style="min-width:200px">Chair Model / Mold (Search SKU / Name)</th>
                         <th class="text-right">${billType === 'JobWork' ? 'Color' : 'Stock'}</th>
-                        <th class="text-right" style="width:95px">${billType === 'JobWork' ? 'Strokes / Pcs' : 'Qty'}</th>
-                        <th class="text-right" style="width:125px">${billType === 'JobWork' ? 'Per-Stroke (Rs.)' : 'Rate (Rs.)'}</th>
+                        <th class="text-right" style="width:85px">${billType === 'JobWork' ? 'Strokes / Pcs' : 'Qty'}</th>
+                        <th class="text-right" style="width:92px">Avg Wt (KG)</th>
+                        <th class="text-right" style="width:82px">Wt (KG)</th>
+                        <th class="text-right" style="width:110px">${billType === 'JobWork' ? 'Per-Stroke (Rs.)' : 'Rate (Rs.)'}</th>
                         <th class="text-right">Total</th>
-                        <th style="width:40px"></th>
+                        <th style="width:36px"></th>
                       </tr>
                     </thead>
                     <tbody id="nb-rows"></tbody>
@@ -2663,15 +2681,19 @@
                 <span>Subtotal</span>
                 <strong id="nb-subtotal">Rs. 0</strong>
               </div>
-              <div class="form-grid" style="margin-bottom:10px">
+              <div class="form-grid" style="margin-bottom:6px">
                 <div class="form-group">
-                  <label>Weight Out (KG)</label>
-                  <input class="input" type="number" step="0.01" min="0" id="nb-weight-kg" value="0" placeholder="Open weight in KG" />
+                  <label>Items Weight (KG)</label>
+                  <input class="input" type="number" step="0.01" min="0" id="nb-weight-kg" value="0" placeholder="Auto or manual KG" />
                 </div>
                 <div class="form-group">
                   <label>Scrap / Waste (KG)</label>
                   <input class="input" type="number" step="0.01" min="0" id="nb-scrap-kg" value="0" placeholder="Optional" />
                 </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;margin-bottom:10px;padding:7px 10px;background:var(--bg);border-radius:8px;font-size:13px">
+                <span>Total Weight Out (Items + Scrap)</span>
+                <strong id="nb-total-wt-out">0 kg</strong>
               </div>
               <div class="form-group" style="margin-bottom:10px">
                 <label>Discount (Rs.)</label>
@@ -2718,15 +2740,35 @@
       });
 
       const $tbody = document.getElementById('nb-rows');
+      const updateTotalWeightOut = () => {
+        const iw = Number(document.getElementById('nb-weight-kg').value || 0);
+        const sw = Number(document.getElementById('nb-scrap-kg').value || 0);
+        const tot = Number((iw + sw).toFixed(2));
+        document.getElementById('nb-total-wt-out').textContent = `${tot} kg`;
+      };
+      document.getElementById('nb-weight-kg').addEventListener('input', updateTotalWeightOut);
+      document.getElementById('nb-scrap-kg').addEventListener('input', updateTotalWeightOut);
+
       const recalc = () => {
         let sub = 0;
+        let sumWt = 0;
+        let hasAvgWt = false;
         $tbody.querySelectorAll('tr').forEach((tr) => {
           const qty = Number(tr.querySelector('.nb-qty').value || 0);
+          const avgWt = Number(tr.querySelector('.nb-avgwt').value || 0);
           const price = Number(tr.querySelector('.nb-price').value || 0);
+          const rowWt = qty * avgWt;
+          if (avgWt > 0) hasAvgWt = true;
+          sumWt += rowWt;
+          tr.querySelector('.nb-row-wt').textContent = rowWt > 0 ? `${Number(rowWt.toFixed(2))} kg` : '-';
           const lt = qty * price;
           tr.querySelector('.nb-lt').textContent = fmtRs(lt);
           sub += lt;
         });
+        if (hasAvgWt) {
+          document.getElementById('nb-weight-kg').value = sumWt > 0 ? String(Number(sumWt.toFixed(2))) : '0';
+        }
+        updateTotalWeightOut();
         const disc = Number(document.getElementById('nb-discount').value || 0);
         document.getElementById('nb-subtotal').textContent = fmtRs(sub);
         document.getElementById('nb-net').textContent = fmtRs(Math.max(0, sub - disc));
@@ -2739,11 +2781,14 @@
           <td><div class="nb-row-prod"></div></td>
           <td class="text-right nb-stk">${prod ? (billType === 'JobWork' ? esc(prod.color) : prod.stock_qty + ' pcs') : '-'}</td>
           <td><input type="number" class="input nb-qty text-right" min="1" value="${qtyVal}" required /></td>
+          <td><input type="number" class="input nb-avgwt text-right" step="0.001" min="0" value="0" placeholder="e.g. 2.6" /></td>
+          <td class="text-right nb-row-wt">-</td>
           <td><input type="number" class="input nb-price text-right" min="0" value="${rate}" required /></td>
           <td class="text-right"><strong class="nb-lt">${fmtRs(qtyVal * rate)}</strong></td>
           <td class="text-right"><button type="button" class="icon-btn nb-del" tabindex="-1">✕</button></td>
         `;
         const $qty = tr.querySelector('.nb-qty');
+        const $avgwt = tr.querySelector('.nb-avgwt');
         const $price = tr.querySelector('.nb-price');
         const prodSS = createSearchSelect(tr.querySelector('.nb-row-prod'), {
           placeholder: 'Search SKU or chair model...',
@@ -2763,8 +2808,12 @@
         });
         tr._getProduct = () => prodSS.getSelected();
         $qty.addEventListener('input', recalc);
+        $avgwt.addEventListener('input', recalc);
         $price.addEventListener('input', recalc);
         $qty.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); $avgwt.focus(); $avgwt.select(); }
+        });
+        $avgwt.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') { e.preventDefault(); $price.focus(); $price.select(); }
         });
         $price.addEventListener('keydown', (e) => {
@@ -2884,6 +2933,7 @@
             return {
               product_id: pr ? pr.id : 0,
               qty: Number(tr.querySelector('.nb-qty').value || 0),
+              avg_weight_kg: Number(tr.querySelector('.nb-avgwt').value || 0),
               unit_price: Number(tr.querySelector('.nb-price').value || 0),
             };
           })
