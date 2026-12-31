@@ -73,6 +73,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String BASE_URL = "http://127.0.0.1:" + PORT + "/";
     private static final String OTA_VERSION_URL = "https://github.com/laiqahmadkhawaja/Chair-Factory/releases/download/latest/version.json";
     private static final String OTA_ZIP_URL = "https://github.com/laiqahmadkhawaja/Chair-Factory/releases/download/latest/www-update.zip";
+    private static final String OTA_APK_URL = "https://github.com/laiqahmadkhawaja/Chair-Factory/releases/download/latest/app-debug.apk";
 
     private WebView webView;
     private LinearLayout loadingLayout;
@@ -114,7 +115,16 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return false;
+                Uri uri = request.getUrl();
+                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                if (("http".equals(scheme) || "https".equals(scheme)) && ("127.0.0.1".equals(host) || "localhost".equals(host))) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (Exception ignored) {}
+                return true;
             }
 
             @Override
@@ -159,7 +169,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.addJavascriptInterface(new AndroidBridge(), "ChairAndroid");
+        AndroidBridge bridge = new AndroidBridge();
+        webView.addJavascriptInterface(bridge, "AndroidBridge");
+        webView.addJavascriptInterface(bridge, "ChairAndroid");
 
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
             if (url != null && url.startsWith("blob:")) {
@@ -295,6 +307,21 @@ public class MainActivity extends AppCompatActivity {
             conn.disconnect();
 
             JSONObject remoteObj = new JSONObject(remoteJson);
+            long remoteVersionCode = remoteObj.optLong("versionCode", 0);
+            long currentVersionCode = 1;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    currentVersionCode = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+                } else {
+                    currentVersionCode = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                }
+            } catch (PackageManager.NameNotFoundException ignored) {}
+
+            if (remoteVersionCode > currentVersionCode) {
+                downloadAndInstallApk(remoteVersionCode);
+                return;
+            }
+
             String remoteCommit = remoteObj.optString("commit", "");
             if (remoteCommit.isEmpty() || remoteCommit.equals(localCommit)) {
                 return;
@@ -342,6 +369,48 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void downloadAndInstallApk(long remoteVersionCode) {
+        try {
+            setStatus("Downloading App Update (v" + remoteVersionCode + ")...");
+            HttpURLConnection conn = (HttpURLConnection) new URL(OTA_APK_URL).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(30000);
+            conn.setInstanceFollowRedirects(true);
+            if (conn.getResponseCode() != 200) {
+                conn.disconnect();
+                return;
+            }
+
+            File apkFile = new File(getCacheDir(), "update.apk");
+            try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                 FileOutputStream fos = new FileOutputStream(apkFile)) {
+                byte[] buf = new byte[8192];
+                int len;
+                while ((len = is.read(buf)) > 0) {
+                    fos.write(buf, 0, len);
+                }
+            }
+            conn.disconnect();
+
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                    Toast.makeText(this, "Please allow 'Install unknown apps' to finish updating", Toast.LENGTH_LONG).show();
+                    Intent permIntent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(permIntent);
+                    return;
+                }
+                Uri apkUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(installIntent);
+            });
+        } catch (Exception e) {
+            appendLog("APK update skipped: " + e.getMessage());
+        }
+    }
+
     public class AndroidBridge {
         @JavascriptInterface
         public void printPage() {
@@ -350,58 +419,78 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void savePdfBase64(String filename, String base64Data) {
+            saveBase64ToDownloads(base64Data, filename, "application/pdf");
+        }
+
+        @JavascriptInterface
+        public void sharePdfBase64(String filename, String base64Data, String shareText) {
+            shareBase64File(base64Data, filename, "application/pdf", shareText);
+        }
+
+        @JavascriptInterface
+        public void saveBase64ToDownloads(String base64Data, String filename, String mimeType) {
             new Thread(() -> {
                 try {
-                    byte[] pdfBytes = Base64.decode(base64Data, Base64.DEFAULT);
-                    String safeName = (filename == null || filename.trim().isEmpty()) ? "document.pdf" : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+                    String clean = base64Data;
+                    int commaIdx = clean.indexOf(',');
+                    if (commaIdx >= 0) clean = clean.substring(commaIdx + 1);
+                    byte[] bytes = Base64.decode(clean, Base64.DEFAULT);
+                    String safeName = (filename == null || filename.trim().isEmpty()) ? "document.bin" : filename.replaceAll("[^A-Za-z0-9._-]", "_");
+                    String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "application/octet-stream" : mimeType;
+
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         ContentValues values = new ContentValues();
                         values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-                        values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                        values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
                         values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
                         Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                         if (uri == null) throw new IOException("MediaStore returned null URI");
                         try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                             if (out == null) throw new IOException("Failed to open output stream");
-                            out.write(pdfBytes);
+                            out.write(bytes);
                         }
                     } else {
                         File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                         if (!dir.exists()) dir.mkdirs();
                         try (OutputStream out = new FileOutputStream(new File(dir, safeName))) {
-                            out.write(pdfBytes);
+                            out.write(bytes);
                         }
                     }
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "PDF saved to Downloads: " + safeName, Toast.LENGTH_LONG).show());
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads/" + safeName, Toast.LENGTH_LONG).show());
                 } catch (Exception e) {
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "PDF save error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
                 }
             }).start();
         }
 
         @JavascriptInterface
-        public void sharePdfBase64(String filename, String base64Data, String shareText) {
+        public void shareBase64File(String base64Data, String filename, String mimeType, String shareText) {
             new Thread(() -> {
                 try {
-                    byte[] pdfBytes = Base64.decode(base64Data, Base64.DEFAULT);
-                    String safeName = (filename == null || filename.trim().isEmpty()) ? "ledger.pdf" : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
-                    File shareDir = new File(getCacheDir(), "shared_pdfs");
-                    if (!shareDir.exists()) shareDir.mkdirs();
-                    File outFile = new File(shareDir, safeName);
+                    String clean = base64Data;
+                    int commaIdx = clean.indexOf(',');
+                    if (commaIdx >= 0) clean = clean.substring(commaIdx + 1);
+                    byte[] bytes = Base64.decode(clean, Base64.DEFAULT);
+                    String safeName = (filename == null || filename.trim().isEmpty()) ? "share.bin" : filename.replaceAll("[^A-Za-z0-9._-]", "_");
+                    String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "*/*" : mimeType;
+
+                    File sharedDir = new File(getCacheDir(), "shared");
+                    if (!sharedDir.exists()) sharedDir.mkdirs();
+                    File outFile = new File(sharedDir, safeName);
                     try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                        fos.write(pdfBytes);
+                        fos.write(bytes);
                     }
-                    Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+                    Uri contentUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
                     Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                    shareIntent.setType("application/pdf");
-                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    shareIntent.setType(safeMime);
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
                     if (shareText != null && !shareText.isEmpty()) {
                         shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
                     }
                     shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    runOnUiThread(() -> startActivity(Intent.createChooser(shareIntent, "Share PDF")));
+                    runOnUiThread(() -> startActivity(Intent.createChooser(shareIntent, "Share via")));
                 } catch (Exception e) {
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Share error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Share failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
                 }
             }).start();
         }
