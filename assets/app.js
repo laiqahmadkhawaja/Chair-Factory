@@ -67,6 +67,9 @@
     if (!res.ok || data.error) {
       throw new Error(data.error || 'Request failed');
     }
+    if (isPost && state.isSqlite && !action.startsWith('sync_') && action !== 'login' && action !== 'logout') {
+      refreshSyncBadge();
+    }
     return data;
   }
 
@@ -177,8 +180,188 @@
     document.getElementById('user-avatar').textContent = (user.full_name || 'U')[0].toUpperCase();
     document.getElementById('topbar-role-badge').textContent = user.role;
     document.getElementById('nav-users').classList.toggle('hidden', user.role !== 'Admin');
+    initHybridSync();
     const { view, extra } = getRouteFromUrl();
     navigate(view, { ...extra, replaceUrl: true });
+  }
+
+  let syncInFlight = false;
+  async function refreshSyncBadge() {
+    try {
+      const st = await api('sync_status');
+      state.isSqlite = !!st.is_sqlite;
+      state.syncStatus = st;
+      const btn = document.getElementById('btn-sync-status');
+      if (!btn) return;
+      btn.classList.toggle('hidden', !st.is_sqlite);
+      if (!st.is_sqlite) return;
+      const cnt = Number(st.pending_count || 0);
+      const online = navigator.onLine;
+      if (!online) {
+        btn.textContent = cnt > 0 ? `📴 Offline (${cnt})` : '📴 Offline';
+        btn.style.borderColor = '#f59e0b';
+        btn.style.color = '#b45309';
+      } else if (cnt > 0) {
+        btn.textContent = `🔄 Sync (${cnt} pending)`;
+        btn.style.borderColor = '#f59e0b';
+        btn.style.color = '#b45309';
+      } else {
+        btn.textContent = '🔄 Synced';
+        btn.style.borderColor = '';
+        btn.style.color = '';
+      }
+      return st;
+    } catch {
+      return null;
+    }
+  }
+
+  async function runHybridSync({ silent = false, pullOnly = false } = {}) {
+    if (syncInFlight) return;
+    if (!navigator.onLine) {
+      if (!silent) showToast('Internet is offline. Changes are saved locally.');
+      return;
+    }
+    const st = await refreshSyncBadge();
+    if (!st || !st.is_sqlite) return;
+    const m = st.meta || {};
+    if (!m.server_url || !m.sync_user || !m.sync_pass) {
+      if (!silent) openSyncModal();
+      return;
+    }
+
+    syncInFlight = true;
+    const btn = document.getElementById('btn-sync-status');
+    if (btn) btn.textContent = '⏳ Syncing...';
+    try {
+      const base = m.server_url.replace(/\/+$/, '');
+      if (!pullOnly && st.pending_items && st.pending_items.length > 0) {
+        const pushRes = await fetch(`${base}/api/index.php?action=sync_push`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sync_user: m.sync_user,
+            sync_pass: m.sync_pass,
+            ops: st.pending_items,
+          }),
+        });
+        const pushData = await pushRes.json();
+        if (!pushRes.ok || pushData.error) {
+          throw new Error(pushData.error || 'Push failed');
+        }
+        if (pushData.applied_ids && pushData.applied_ids.length > 0) {
+          await api('sync_mark_pushed', { method: 'POST', body: { ids: pushData.applied_ids } });
+        }
+        if (pushData.errors && pushData.errors.length > 0 && !silent) {
+          showToast(`Synced with ${pushData.errors.length} warning(s)`);
+        }
+      }
+
+      const pullRes = await fetch(`${base}/api/index.php?action=sync_pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_user: m.sync_user, sync_pass: m.sync_pass }),
+      });
+      const pullData = await pullRes.json();
+      if (!pullRes.ok || pullData.error) {
+        throw new Error(pullData.error || 'Pull failed');
+      }
+      await api('sync_apply_pull', {
+        method: 'POST',
+        body: { tables: pullData.tables, server_time: pullData.server_time },
+      });
+
+      await refreshSyncBadge();
+      await ensureLookups();
+      await navigate(state.view, { skipUrl: true });
+      if (!silent) showToast('Sync complete! Phone & Online Server are up to date.');
+    } catch (err) {
+      await refreshSyncBadge();
+      if (!silent) showToast(`Sync error: ${err.message}`);
+    } finally {
+      syncInFlight = false;
+    }
+  }
+
+  async function openSyncModal() {
+    const st = (await refreshSyncBadge()) || { pending_count: 0, meta: {} };
+    const m = st.meta || {};
+    openModal(
+      'Hybrid Cloud Sync (Offline ↔ Online)',
+      `<form id="sync-cfg-form" class="form-grid">
+        <div class="form-group full">
+          <div style="display:flex;justify-content:space-between;padding:10px 12px;background:var(--bg);border-radius:8px;font-size:13px">
+            <span>Pending Offline Changes: <strong>${st.pending_count || 0}</strong></span>
+            <span>Last Synced: <strong>${esc(m.last_synced_at || 'Never')}</strong></span>
+          </div>
+        </div>
+        <div class="form-group full">
+          <label>Online Server URL *</label>
+          <input class="input" name="server_url" required value="${esc(m.server_url || 'https://mobile.darearqamgrw.io/chair')}" placeholder="https://mobile.darearqamgrw.io/chair" />
+        </div>
+        <div class="form-group">
+          <label>Server Username *</label>
+          <input class="input" name="sync_user" required value="${esc(m.sync_user || state.user?.username || 'admin')}" />
+        </div>
+        <div class="form-group">
+          <label>Server Password ${m.sync_pass ? '(Leave blank to keep)' : '*'}</label>
+          <input class="input" type="password" name="sync_pass" placeholder="••••••••" ${m.sync_pass ? '' : 'required'} />
+        </div>
+        <div class="form-group full">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" name="auto_sync" ${m.auto_sync !== false ? 'checked' : ''} style="width:auto" />
+            <span>Auto-Sync automatically when internet is connected</span>
+          </label>
+        </div>
+        <div class="modal-footer form-group full" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+          <button type="button" class="btn btn-outline" id="btn-sync-pull-only">⬇️ Pull Only (Server → Phone)</button>
+          <button type="submit" class="btn btn-outline">💾 Save Settings</button>
+          <button type="button" class="btn btn-primary" id="btn-sync-now">🔄 Sync Now (Push &amp; Pull)</button>
+        </div>
+      </form>`
+    );
+
+    const saveCfg = async () => {
+      const fd = Object.fromEntries(new FormData(document.getElementById('sync-cfg-form')).entries());
+      fd.auto_sync = document.querySelector('#sync-cfg-form [name="auto_sync"]').checked;
+      await api('sync_save_config', { method: 'POST', body: fd });
+    };
+
+    document.getElementById('sync-cfg-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await saveCfg();
+      await refreshSyncBadge();
+      closeModal();
+      showToast('Sync settings saved');
+    });
+    document.getElementById('btn-sync-now').addEventListener('click', async () => {
+      await saveCfg();
+      closeModal();
+      await runHybridSync({ silent: false, pullOnly: false });
+    });
+    document.getElementById('btn-sync-pull-only').addEventListener('click', async () => {
+      if (!confirm('Overwrite local offline data with the latest Online Server data?')) return;
+      await saveCfg();
+      closeModal();
+      await runHybridSync({ silent: false, pullOnly: true });
+    });
+  }
+
+  let syncInitDone = false;
+  async function initHybridSync() {
+    const st = await refreshSyncBadge();
+    if (!syncInitDone) {
+      syncInitDone = true;
+      document.getElementById('btn-sync-status')?.addEventListener('click', openSyncModal);
+      window.addEventListener('online', () => {
+        refreshSyncBadge();
+        runHybridSync({ silent: true });
+      });
+      window.addEventListener('offline', () => refreshSyncBadge());
+    }
+    if (st && st.is_sqlite && st.meta?.auto_sync && st.meta?.sync_user && st.meta?.sync_pass && navigator.onLine) {
+      runHybridSync({ silent: true });
+    }
   }
 
   document.getElementById('login-form').addEventListener('submit', async (e) => {

@@ -87,6 +87,7 @@
         </div>
         <div class="topbar-actions">
           <span class="badge badge-teal" id="topbar-role-badge">Admin</span>
+          <button class="btn btn-outline btn-sm hidden" id="btn-sync-status" title="Hybrid Cloud Sync">🔄 Sync</button>
           <button class="btn btn-outline btn-sm" id="btn-quick-payment">+ Payment</button>
           <button class="btn btn-primary btn-sm" id="btn-quick-bill">+ New Bill</button>
         </div>

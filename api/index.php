@@ -4,10 +4,21 @@ declare(strict_types=1);
 session_start();
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/sync.php';
 
 function json_response(array $data, int $status = 200): void {
+    if ($status >= 200 && $status < 300) {
+        flush_sync_outbox_op();
+    }
     http_response_code($status);
     echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
@@ -98,8 +109,56 @@ try {
         json_response(['user' => current_user(), 'db_driver' => $driver]);
     }
 
+    // Remote server sync endpoints (authenticate via session OR sync_user/sync_pass)
+    if ($action === 'sync_pull') {
+        $in = $method === 'POST' ? get_json_input() : $_GET;
+        require_sync_auth($pdo, $in);
+        json_response([
+            'ok' => true,
+            'server_time' => date('Y-m-d H:i:s'),
+            'db_driver' => $driver,
+            'tables' => export_sync_tables($pdo),
+        ]);
+    }
+
+    if ($action === 'sync_push') {
+        if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+        $in = get_json_input();
+        $syncUser = require_sync_auth($pdo, $in);
+        $ops = $in['ops'] ?? [];
+        if (!is_array($ops)) json_response(['error' => 'Invalid ops payload'], 422);
+
+        $appliedIds = [];
+        $errors = [];
+        foreach ($ops as $op) {
+            $opId = (int)($op['id'] ?? 0);
+            $opAction = (string)($op['action'] ?? '');
+            $opPayload = is_array($op['payload'] ?? null) ? $op['payload'] : [];
+            if ($opAction === '') continue;
+            $pdo->beginTransaction();
+            try {
+                replay_sync_op($pdo, $driver, $syncUser, $opAction, $opPayload);
+                $pdo->commit();
+                if ($opId > 0) $appliedIds[] = $opId;
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                $errors[] = ['id' => $opId, 'action' => $opAction, 'error' => $e->getMessage()];
+            }
+        }
+        json_response(['ok' => true, 'applied_ids' => $appliedIds, 'errors' => $errors]);
+    }
+
     // All other endpoints require authentication
     $user = require_auth();
+
+    // Auto-queue local SQLite writes for Hybrid Sync
+    if ($driver === 'sqlite' && $method === 'POST' && in_array($action, syncable_actions(), true)) {
+        $GLOBALS['_SYNC_PENDING_OP'] = [
+            'pdo' => $pdo,
+            'action' => $action,
+            'payload' => enrich_sync_payload($pdo, $action, get_json_input()),
+        ];
+    }
 
     switch ($action) {
         /* ---------------- DASHBOARD ---------------- */
@@ -1430,6 +1489,80 @@ try {
                     ->execute([$username, $fullName, $role, $isActive, password_hash($password, PASSWORD_DEFAULT)]);
             }
             json_response(['ok' => true]);
+        }
+
+        /* ---------------- HYBRID CLOUD SYNC ---------------- */
+        case 'sync_status': {
+            $metaRows = $pdo->query("SELECT k, v FROM sync_meta")->fetchAll();
+            $meta = [];
+            foreach ($metaRows as $r) {
+                $meta[$r['k']] = $r['v'];
+            }
+            $pending = $pdo->query("SELECT id, action, payload_json, created_at FROM sync_outbox WHERE synced_at IS NULL ORDER BY id ASC")->fetchAll();
+            foreach ($pending as &$p) {
+                $p['payload'] = json_decode($p['payload_json'], true) ?: [];
+                unset($p['payload_json']);
+            }
+            unset($p);
+            json_response([
+                'is_sqlite' => ($driver === 'sqlite'),
+                'db_driver' => $driver,
+                'pending_count' => count($pending),
+                'pending_items' => $pending,
+                'meta' => [
+                    'server_url' => $meta['server_url'] ?? 'https://mobile.darearqamgrw.io/chair',
+                    'sync_user' => $meta['sync_user'] ?? '',
+                    'sync_pass' => $meta['sync_pass'] ?? '',
+                    'last_synced_at' => $meta['last_synced_at'] ?? '',
+                    'auto_sync' => ($meta['auto_sync'] ?? '1') === '1',
+                ],
+            ]);
+        }
+
+        case 'sync_save_config': {
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $pairs = [
+                'server_url' => rtrim(trim((string)($in['server_url'] ?? '')), '/'),
+                'sync_user' => trim((string)($in['sync_user'] ?? '')),
+                'auto_sync' => !empty($in['auto_sync']) ? '1' : '0',
+            ];
+            if (isset($in['sync_pass']) && (string)$in['sync_pass'] !== '') {
+                $pairs['sync_pass'] = (string)$in['sync_pass'];
+            }
+            $stmt = $driver === 'sqlite'
+                ? $pdo->prepare("INSERT OR REPLACE INTO sync_meta (k, v) VALUES (?, ?)")
+                : $pdo->prepare("REPLACE INTO sync_meta (k, v) VALUES (?, ?)");
+            foreach ($pairs as $k => $v) {
+                $stmt->execute([$k, $v]);
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'sync_mark_pushed': {
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $ids = get_json_input()['ids'] ?? [];
+            if (is_array($ids) && count($ids) > 0) {
+                $cleanIds = array_values(array_filter(array_map('intval', $ids), fn($x) => $x > 0));
+                if ($cleanIds) {
+                    $ph = implode(',', array_fill(0, count($cleanIds), '?'));
+                    $now = date('Y-m-d H:i:s');
+                    $pdo->prepare("UPDATE sync_outbox SET synced_at = ? WHERE id IN ($ph)")->execute(array_merge([$now], $cleanIds));
+                }
+            }
+            json_response(['ok' => true]);
+        }
+
+        case 'sync_apply_pull': {
+            if ($method !== 'POST') json_response(['error' => 'Method not allowed'], 405);
+            $in = get_json_input();
+            $tables = $in['tables'] ?? [];
+            $serverTime = trim((string)($in['server_time'] ?? date('Y-m-d H:i:s')));
+            if (!is_array($tables) || empty($tables)) {
+                json_response(['error' => 'No tables data received'], 422);
+            }
+            apply_sync_pull($pdo, $driver, $tables, $serverTime);
+            json_response(['ok' => true, 'last_synced_at' => $serverTime]);
         }
 
         default:

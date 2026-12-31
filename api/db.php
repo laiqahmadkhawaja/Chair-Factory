@@ -134,7 +134,15 @@ function run_migrations(PDO $pdo, string $driver): void {
     $applied = $pdo->query("SELECT version FROM migrations")->fetchAll(PDO::FETCH_COLUMN);
     $appliedMap = array_flip($applied);
 
-    $files = glob(__DIR__ . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '*.php') ?: [];
+    $migDir = __DIR__ . DIRECTORY_SEPARATOR . 'migrations';
+    $files = [];
+    if (is_dir($migDir)) {
+        foreach (scandir($migDir) ?: [] as $entry) {
+            if (substr($entry, -4) === '.php') {
+                $files[] = $migDir . DIRECTORY_SEPARATOR . $entry;
+            }
+        }
+    }
     sort($files, SORT_NATURAL);
 
     $stmtInsert = $pdo->prepare("INSERT INTO migrations (version) VALUES (?)");
