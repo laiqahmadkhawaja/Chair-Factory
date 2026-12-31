@@ -2,5 +2,11 @@ data/*.db
 data/*.db-journal
 data/*.db-wal
 api/config.local.php
+android/.gradle/
+android/app/build/
+android/app/src/main/assets/www/
+android/app/src/main/jniLibs/
+www-update.zip
+version.json
 .DS_Store
 Thumbs.db

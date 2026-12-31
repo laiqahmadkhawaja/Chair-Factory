@@ -5,7 +5,7 @@ $config = [
     // 'auto' = use MySQL if available, otherwise fallback to SQLite
     // 'mysql' = force MySQL/MariaDB
     // 'sqlite' = force SQLite
-    'driver' => getenv('CHAIR_DB_DRIVER') ?: 'auto',
+    'driver' => getenv('CHAIR_DB_DRIVER') ?: (getenv('APP_DB_DRIVER') ?: 'auto'),
     'mysql' => [
         'host' => getenv('CHAIR_MYSQL_HOST') ?: '127.0.0.1',
         'port' => (int)(getenv('CHAIR_MYSQL_PORT') ?: 3306),
@@ -14,7 +14,7 @@ $config = [
         'password' => getenv('CHAIR_MYSQL_PASS') ?: '',
     ],
     'sqlite' => [
-        'path' => dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'chair.db',
+        'path' => getenv('CHAIR_SQLITE_PATH') ?: (getenv('APP_SQLITE_PATH') ?: (dirname(__DIR__) . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'chair.db')),
     ],
 ];
 
