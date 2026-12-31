@@ -206,6 +206,7 @@
       }
       if (isPost && state.isSqlite && !action.startsWith('sync_') && action !== 'login' && action !== 'logout') {
         refreshSyncBadge();
+        scheduleAutoSync();
       }
       return data;
     } finally {
@@ -560,6 +561,17 @@
     });
   }
 
+  let _autoSyncTimer = null;
+  function scheduleAutoSync() {
+    clearTimeout(_autoSyncTimer);
+    _autoSyncTimer = setTimeout(() => {
+      const m = state.syncStatus?.meta || {};
+      if (state.isSqlite && m.auto_sync && m.server_url && m.sync_user && m.sync_pass && navigator.onLine) {
+        runHybridSync({ silent: true });
+      }
+    }, 1200);
+  }
+
   let syncInitDone = false;
   async function initHybridSync() {
     const st = await refreshSyncBadge();
@@ -571,10 +583,77 @@
         runHybridSync({ silent: true });
       });
       window.addEventListener('offline', () => refreshSyncBadge());
+      setInterval(() => {
+        const m = state.syncStatus?.meta || {};
+        if (state.user && state.isSqlite && m.auto_sync && m.server_url && m.sync_user && m.sync_pass && navigator.onLine && document.visibilityState === 'visible') {
+          runHybridSync({ silent: true });
+        }
+      }, 30000);
+      initPullToRefresh();
     }
     if (st && st.is_sqlite && st.meta?.auto_sync && st.meta?.sync_user && st.meta?.sync_pass && navigator.onLine) {
       runHybridSync({ silent: true });
     }
+  }
+
+  function initPullToRefresh() {
+    const banner = document.createElement('div');
+    banner.className = 'ptr-banner';
+    banner.textContent = '⬇️ Pull down to Sync & Refresh';
+    document.body.appendChild(banner);
+
+    let startY = 0;
+    let pulling = false;
+    let triggered = false;
+
+    window.addEventListener('touchstart', (e) => {
+      if (!state.user || !$modalBackdrop.classList.contains('hidden')) return;
+      if (window.scrollY <= 2 && e.touches.length === 1) {
+        startY = e.touches[0].clientY;
+        pulling = true;
+        triggered = false;
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchmove', (e) => {
+      if (!pulling || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy > 25 && window.scrollY <= 2) {
+        banner.classList.add('visible');
+        if (dy > 85) {
+          triggered = true;
+          banner.textContent = '🔄 Release to Pull Fresh Data';
+        } else {
+          triggered = false;
+          banner.textContent = '⬇️ Pull down to Sync & Refresh';
+        }
+      } else if (dy <= 0) {
+        banner.classList.remove('visible');
+        pulling = false;
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchend', async () => {
+      if (!pulling) return;
+      pulling = false;
+      if (!triggered) {
+        banner.classList.remove('visible');
+        return;
+      }
+      banner.textContent = '⏳ Syncing fresh data...';
+      try {
+        const m = state.syncStatus?.meta || {};
+        if (state.isSqlite && navigator.onLine && m.server_url && m.sync_user && m.sync_pass) {
+          await runHybridSync({ silent: false, pullOnly: false });
+        } else {
+          await ensureLookups();
+          await navigate(state.view, { skipUrl: true });
+          showToast('Refreshed');
+        }
+      } finally {
+        banner.classList.remove('visible');
+      }
+    }, { passive: true });
   }
 
   document.getElementById('login-form').addEventListener('submit', async (e) => {
