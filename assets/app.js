@@ -124,6 +124,10 @@
           window.ChairAndroid.saveBase64ToDownloads(dataUrl, fileName, 'image/png');
           return;
         }
+        if (window.ChairAndroid) {
+          showToast('Please update the APK from GitHub Releases to save images.');
+          return;
+        }
         const a = document.createElement('a');
         a.href = dataUrl;
         a.download = fileName;
@@ -133,6 +137,10 @@
       document.getElementById('img-prev-share').addEventListener('click', async () => {
         if (window.ChairAndroid && typeof window.ChairAndroid.shareBase64File === 'function') {
           window.ChairAndroid.shareBase64File(dataUrl, fileName, 'image/png', shareText || '');
+          return;
+        }
+        if (window.ChairAndroid) {
+          showToast('Please update the APK from GitHub Releases for native Share.');
           return;
         }
         try {

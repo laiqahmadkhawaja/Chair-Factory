@@ -174,7 +174,7 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(bridge, "ChairAndroid");
 
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            if (url != null && url.startsWith("blob:")) {
+            if (url != null && (url.startsWith("blob:") || url.startsWith("data:"))) {
                 return;
             }
             String filename = URLUtil.guessFileName(url, contentDisposition, mimetype);
