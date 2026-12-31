@@ -35,7 +35,7 @@
       <form id="login-form">
         <div class="form-group">
           <label>Username</label>
-          <input class="input" name="username" required placeholder="admin" autofocus />
+          <input class="input" name="username" required placeholder="username" autofocus />
         </div>
         <div class="form-group" style="margin-top:12px">
           <label>Password</label>
@@ -44,11 +44,6 @@
         <div id="login-error" class="login-error hidden"></div>
         <button type="submit" class="btn btn-primary" style="width:100%;margin-top:16px;padding:11px">Sign In</button>
       </form>
-      <div class="login-roles-hint">
-        <strong>Demo Roles:</strong><br />
-        Admin: <code>admin / admin123</code> • Manager: <code>manager / manager123</code><br />
-        Accountant: <code>accountant / acc123</code> • Operator: <code>operator / op123</code>
-      </div>
     </div>
   </div>
 
