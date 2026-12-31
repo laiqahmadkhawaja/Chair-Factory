@@ -106,6 +106,9 @@ public class MainActivity extends AppCompatActivity {
 
         webView = new WebView(this);
         webView.setVisibility(View.GONE);
+        CookieManager cmInit = CookieManager.getInstance();
+        cmInit.setAcceptCookie(true);
+        cmInit.setAcceptThirdPartyCookies(webView, true);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -133,6 +136,9 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 CookieManager.getInstance().flush();
+                if (url != null && !allowedOnlineHost.isEmpty() && url.toLowerCase().contains(allowedOnlineHost)) {
+                    Toast.makeText(MainActivity.this, "Online site connected! Press Back to Sync.", Toast.LENGTH_SHORT).show();
+                }
             }
 
             @Override
@@ -563,8 +569,12 @@ public class MainActivity extends AppCompatActivity {
                 try {
                     CookieManager cm = CookieManager.getInstance();
                     cm.flush();
+                    URL parsedUrl = new URL(urlStr);
                     String cookies = cm.getCookie(urlStr);
-                    conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                    if (cookies == null || cookies.isEmpty()) {
+                        cookies = cm.getCookie(parsedUrl.getProtocol() + "://" + parsedUrl.getHost() + "/");
+                    }
+                    conn = (HttpURLConnection) parsedUrl.openConnection();
                     conn.setRequestMethod("POST");
                     conn.setDoOutput(true);
                     conn.setInstanceFollowRedirects(true);
