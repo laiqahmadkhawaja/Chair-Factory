@@ -147,10 +147,7 @@ jobs:
             ANDROID_CHANGED=$(git diff --name-only HEAD~1 HEAD -- android/ || true)
           fi
           FINAL_VER=$GRADLE_VER
-          if [ "$PUBLISHED_VER" -gt "$FINAL_VER" ]; then
-            FINAL_VER=$PUBLISHED_VER
-          fi
-          if [ -n "$ANDROID_CHANGED" ] && [ "$GRADLE_VER" -le "$PUBLISHED_VER" ]; then
+          if [ "$PUBLISHED_VER" -ge "$FINAL_VER" ]; then
             FINAL_VER=$((PUBLISHED_VER + 1))
           fi
           sed -i -E "s/versionCode [0-9]+/versionCode ${FINAL_VER}/" android/app/build.gradle
