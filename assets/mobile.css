@@ -320,4 +320,121 @@
     text-align: center;
     border-radius: 99px;
   }
+
+  /* Hide desktop-only hints (e.g. Keyboard Mode) */
+  .desktop-only {
+    display: none !important;
+  }
+
+  /* Toolbars & Filters */
+  .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .toolbar > div {
+    width: 100%;
+  }
+  .toolbar input[type="date"] {
+    flex: 1;
+    min-width: 130px;
+  }
+
+  /* DataTables Mobile Layout */
+  .dt-container .dt-layout-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .dt-container .dt-search {
+    width: 100%;
+  }
+  .dt-container .dt-search input {
+    width: 100%;
+    margin-left: 0 !important;
+    padding: 9px 12px;
+    font-size: 14px;
+  }
+  .table-wrap {
+    padding: 8px 10px;
+  }
+  table.dataTable th,
+  table.dataTable td,
+  table.plain-table th,
+  table.plain-table td {
+    padding: 8px 8px;
+    font-size: 12.5px;
+  }
+
+  /* Bill & Receiving Item Rows -> Mobile Cards (Zero Horizontal Cut-Off) */
+  .bill-builder-grid .card[style*="sticky"] {
+    position: static !important;
+  }
+  .bill-items-card table thead {
+    display: none;
+  }
+  .bill-items-card table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .bill-items-card table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 10px;
+    padding: 12px;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .bill-items-card table tbody td {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch !important;
+    text-align: left !important;
+    padding: 0 !important;
+    border: none !important;
+  }
+  .bill-items-card table tbody td.m-full-cell {
+    grid-column: 1 / -1;
+  }
+  .bill-items-card table tbody td[data-label]::before {
+    content: attr(data-label);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 3px;
+  }
+  .bill-items-card table tbody td .input,
+  .bill-items-card table tbody td select {
+    min-width: 0 !important;
+    width: 100%;
+    text-align: left !important;
+  }
+  .bill-items-card table tbody td.m-del-cell {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: flex-end;
+    padding-top: 6px !important;
+    border-top: 1px dashed var(--border) !important;
+  }
+  .bill-items-card table tbody td.m-del-cell .icon-btn {
+    color: var(--danger);
+    font-size: 13px;
+    padding: 4px 10px;
+    background: #fef2f2;
+    border-radius: 8px;
+  }
+  .bill-items-card table tbody td.m-del-cell .icon-btn::after {
+    content: ' Remove';
+    font-weight: 600;
+  }
+
+  /* Login Card Mobile Polish */
+  .login-card {
+    padding: 22px 18px;
+    border-radius: 18px;
+  }
 }

@@ -86,6 +86,85 @@
     showToast('PDF downloaded & summary copied! Attach PDF to share.');
   }
 
+  async function openImagePreviewModal({ title, fileName, shareText, htmlContent, onPrint, onPdf }) {
+    if (typeof window.html2canvas !== 'function') {
+      showToast('Image generator not ready');
+      return;
+    }
+    showToast('Generating image preview...');
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-9999px;top:0;width:840px;background:#ffffff;padding:20px;overflow:visible;z-index:-1;';
+    host.innerHTML = htmlContent;
+    document.body.appendChild(host);
+    try {
+      const canvas = await window.html2canvas(host, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        width: 840,
+        windowWidth: 840,
+      });
+      const dataUrl = canvas.toDataURL('image/png');
+      openModal(
+        title || 'Image Preview',
+        `<div style="display:flex;flex-direction:column;gap:12px">
+          <div style="max-height:60vh;overflow:auto;border:1px solid var(--border);border-radius:10px;background:#f8fafc;padding:6px">
+            <img src="${dataUrl}" alt="Preview" style="width:100%;height:auto;display:block;border-radius:6px" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <button type="button" class="btn btn-primary" id="img-prev-share">📤 Share Image</button>
+            <button type="button" class="btn btn-outline" id="img-prev-save">📥 Save Image</button>
+            ${onPrint ? '<button type="button" class="btn btn-outline" id="img-prev-print">🖨️ Print</button>' : ''}
+            ${onPdf ? '<button type="button" class="btn btn-outline" id="img-prev-pdf">📄 PDF</button>' : ''}
+          </div>
+        </div>`
+      );
+      document.getElementById('img-prev-save').addEventListener('click', () => {
+        if (window.ChairAndroid && typeof window.ChairAndroid.saveBase64ToDownloads === 'function') {
+          window.ChairAndroid.saveBase64ToDownloads(dataUrl, fileName, 'image/png');
+          return;
+        }
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = fileName;
+        a.click();
+        showToast(`Saved ${fileName}`);
+      });
+      document.getElementById('img-prev-share').addEventListener('click', async () => {
+        if (window.ChairAndroid && typeof window.ChairAndroid.shareBase64File === 'function') {
+          window.ChairAndroid.shareBase64File(dataUrl, fileName, 'image/png', shareText || '');
+          return;
+        }
+        try {
+          const blob = await (await fetch(dataUrl)).blob();
+          const file = new File([blob], fileName, { type: 'image/png' });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: title || fileName, text: shareText || '', files: [file] });
+            return;
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = fileName;
+        a.click();
+        try { await navigator.clipboard.writeText(shareText || ''); } catch {}
+        showToast('Image saved! Attach it to share.');
+      });
+      if (onPrint) {
+        document.getElementById('img-prev-print')?.addEventListener('click', () => { closeModal(); onPrint(); });
+      }
+      if (onPdf) {
+        document.getElementById('img-prev-pdf')?.addEventListener('click', () => { closeModal(); onPdf(); });
+      }
+    } catch (err) {
+      showToast('Preview failed: ' + err.message);
+    } finally {
+      host.remove();
+    }
+  }
+
   let activeApiCount = 0;
   function setTopProgress(on) {
     const bar = document.getElementById('top-progress-bar');
@@ -1258,6 +1337,7 @@
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-outline btn-sm" id="led-copy">📋 Copy WhatsApp</button>
+          <button class="btn btn-outline btn-sm" id="led-img">🖼️ Image Preview</button>
           <button class="btn btn-outline btn-sm" id="led-share">📤 Share PDF</button>
           <button class="btn btn-outline btn-sm" id="led-pdf">📄 Download PDF</button>
           <button class="btn btn-outline btn-sm" id="led-print">🖨️ Print Ledger</button>
@@ -1391,11 +1471,11 @@
       await sharePdfDoc(res.doc, res.fileName, `${p.name} - Ledger`, txt);
     });
 
-    document.getElementById('led-print').addEventListener('click', () => {
+    const buildLedgerHtml = () => {
       const period = (state.ledgerFilter.from || state.ledgerFilter.to)
         ? `Period: ${state.ledgerFilter.from || 'Start'} to ${state.ledgerFilter.to || 'Today'}`
         : 'All Transactions';
-      $printArea.innerHTML = `
+      return `
         <div class="excel-sheet">
           <div class="excel-head">
             <div>
@@ -1451,6 +1531,10 @@
           </table>
         </div>
       `;
+    };
+
+    const printLedgerNow = () => {
+      $printArea.innerHTML = buildLedgerHtml();
       const prevTitle = document.title;
       const safeName = (p.name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_');
       document.title = `${safeName}_Ledger_${todayStr()}`;
@@ -1460,7 +1544,22 @@
         document.body.classList.remove('printing-invoice');
         document.title = prevTitle;
       }, 500);
+    };
+
+    document.getElementById('led-img').addEventListener('click', () => {
+      const safeName = (p.name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const txt = `*Style Molded Furniture - ${p.party_type} Ledger*\nParty: ${p.name}\nBalance: ${fmtRs(data.closing_balance)}`;
+      openImagePreviewModal({
+        title: `${p.name} — Ledger Image`,
+        fileName: `${safeName}_Ledger_${todayStr()}.png`,
+        shareText: txt,
+        htmlContent: buildLedgerHtml(),
+        onPrint: printLedgerNow,
+        onPdf: () => { const r = buildLedgerPdf(); if (r) savePdfDoc(r.doc, r.fileName); },
+      });
     });
+
+    document.getElementById('led-print').addEventListener('click', printLedgerNow);
     document.getElementById('led-pay').addEventListener('click', () => openPaymentModal(isSup ? 'SupplierPayment' : 'Recovery', partyId));
     document.getElementById('led-rcv')?.addEventListener('click', () => navigate('new_receiving', { partyId }));
     document.getElementById('led-bill').addEventListener('click', () => navigate('new_bill', { billType: isSup ? 'Purchase' : 'JobWork', partyId }));
@@ -1513,6 +1612,7 @@
                     <td class="text-right"><strong>${fmtRs(b.total_amount)}</strong></td>
                     <td class="text-right">${b.returned_amount > 0 ? `<span class="badge badge-red">-${fmtRs(b.returned_amount)}</span>` : '-'}</td>
                     <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-outline btn-sm" data-img-bill="${b.id}">🖼️ Image</button>
                       <button class="btn btn-outline btn-sm" data-edit-bill="${b.id}">✏️ Edit</button>
                       <button class="btn btn-outline btn-sm" data-print-bill="${b.id}">🖨️ Print</button>
                       <button class="btn btn-outline btn-sm" data-ret-bill="${b.id}">↩ Return</button>
@@ -1536,6 +1636,20 @@
     document.getElementById('btn-new-sale').addEventListener('click', () => navigate('new_bill', { billType: 'JobWork' }));
     document.getElementById('btn-new-purchase').addEventListener('click', () => navigate('new_bill', { billType: 'Purchase' }));
 
+    $content.querySelectorAll('[data-img-bill]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const b = res.bills.find((x) => x.id === Number(btn.dataset.imgBill));
+        if (!b) return;
+        const txt = `*Style Molded Furniture - ${b.bill_no}*\nParty: ${b.party_name}\nDate: ${b.bill_date}\n*Total: ${fmtRs(b.total_amount)}*`;
+        openImagePreviewModal({
+          title: `${b.bill_no} — Bill Image`,
+          fileName: `${b.bill_no}_${(b.party_name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_')}.png`,
+          shareText: txt,
+          htmlContent: buildBillHtml(b),
+          onPrint: () => printBill(b),
+        });
+      })
+    );
     $content.querySelectorAll('[data-edit-bill]').forEach((btn) =>
       btn.addEventListener('click', () => {
         const b = res.bills.find((x) => x.id === Number(btn.dataset.editBill));
@@ -1559,14 +1673,13 @@
     initDataTables($content);
   }
 
-  function printBill(b) {
-    if (!b) return;
+  function buildBillHtml(b) {
     const netAfterReturn = Number(b.total_amount) - Number(b.returned_amount || 0);
     const itemsWt = Number(b.weight_kg || 0);
     const scrapWt = Number(b.scrap_kg || 0);
     const totalWtOut = Number((itemsWt + scrapWt).toFixed(2));
     const hasRowWt = (b.items || []).some((it) => Number(it.avg_weight_kg || 0) > 0 || Number(it.row_weight_kg || 0) > 0);
-    $printArea.innerHTML = `
+    return `
       <div class="excel-sheet">
         <div class="excel-head">
           <div>
@@ -1634,6 +1747,11 @@
         </div>
       </div>
     `;
+  }
+
+  function printBill(b) {
+    if (!b) return;
+    $printArea.innerHTML = buildBillHtml(b);
     document.body.classList.add('printing-invoice');
     triggerPrint();
     setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
@@ -1727,6 +1845,7 @@
                           <td>${(s.items || []).map((it) => `<span class="ss-tag" style="margin:2px 2px 2px 0">${esc(it.material_name)}${it.color ? ' (' + esc(it.color) + ')' : ''}: ${it.weight_kg} kg</span>`).join('')}</td>
                           <td class="text-right"><strong class="amt-credit">${Number(s.total_weight_kg || 0)} kg</strong></td>
                           <td class="text-right" style="white-space:nowrap">
+                            <button class="btn btn-outline btn-sm" data-img-slip="${s.id}">🖼️ Image</button>
                             <button class="btn btn-outline btn-sm" data-print-slip="${s.id}">🖨️ Print</button>
                             <button class="btn btn-outline btn-sm" data-pdf-slip="${s.id}">📄 PDF</button>
                             <button class="btn btn-danger btn-sm" data-del-slip="${s.id}">Del</button>
@@ -1848,6 +1967,21 @@
     document.getElementById('btn-mat-in').addEventListener('click', () => openRawMaterialModal('MaterialIn'));
     document.getElementById('btn-new-rcv').addEventListener('click', () => navigate('new_receiving'));
     document.getElementById('btn-scrap-out').addEventListener('click', () => openRawMaterialModal('ScrapOut'));
+    $content.querySelectorAll('[data-img-slip]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const s = slips.find((x) => x.id === Number(b.dataset.imgSlip));
+        if (!s) return;
+        const txt = `*Style Molded Furniture - Receiving Slip ${s.slip_no}*\nParty: ${s.party_name}\nDate: ${s.slip_date}\nTotal Weight: ${s.total_weight_kg} kg`;
+        openImagePreviewModal({
+          title: `${s.slip_no} — Gate Pass Image`,
+          fileName: `${s.slip_no}_${(s.party_name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_')}.png`,
+          shareText: txt,
+          htmlContent: buildSlipHtml(s),
+          onPrint: () => printReceivingSlip(s),
+          onPdf: () => downloadReceivingSlipPdf(s),
+        });
+      })
+    );
     $content.querySelectorAll('[data-print-slip]').forEach((b) =>
       b.addEventListener('click', () => printReceivingSlip(slips.find((x) => x.id === Number(b.dataset.printSlip))))
     );
@@ -1901,9 +2035,8 @@
     initDataTables($content);
   }
 
-  function printReceivingSlip(s) {
-    if (!s) return;
-    $printArea.innerHTML = `
+  function buildSlipHtml(s) {
+    return `
       <div class="excel-sheet">
         <div class="excel-head">
           <div>
@@ -1961,6 +2094,11 @@
         </div>
       </div>
     `;
+  }
+
+  function printReceivingSlip(s) {
+    if (!s) return;
+    $printArea.innerHTML = buildSlipHtml(s);
     const prevTitle = document.title;
     document.title = `${(s.slip_no || 'Receiving_Slip').replace(/[^a-zA-Z0-9_-]+/g, '_')}`;
     document.body.classList.add('printing-invoice');
@@ -2145,20 +2283,20 @@
       const matCat = matItem ? matItem.category : (state.rawMaterialItems[0]?.category || 'Polymer / Dana');
       const initKg = defaultUnit ? Number(defaultUnit.kg_per_unit) : 25;
       tr.innerHTML = `
-        <td>
+        <td class="m-full-cell">
           <div class="nr-mat-ss"></div>
           <input type="hidden" class="nr-mat-name" value="${esc(matName)}" />
           <input type="hidden" class="nr-mat-cat" value="${esc(matCat)}" />
         </td>
-        <td><input class="input nr-color" placeholder="e.g. White / Blue" /></td>
-        <td>
+        <td data-label="Color / Shade"><input class="input nr-color" placeholder="e.g. White / Blue" /></td>
+        <td data-label="Unit">
           <select class="nr-unit">
             ${state.units.map((u) => `<option value="${u.id}" data-kg="${u.kg_per_unit}" ${defaultUnit && u.id === defaultUnit.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
           </select>
         </td>
-        <td><input class="input text-right nr-qty" type="number" step="0.5" min="0" value="1" /></td>
-        <td><input class="input text-right nr-kg" type="number" step="0.01" min="0.01" value="${initKg}" required /></td>
-        <td><button type="button" class="icon-btn nr-del" title="Remove">✕</button></td>
+        <td data-label="Qty / Units"><input class="input text-right nr-qty" type="number" step="0.5" min="0" value="1" /></td>
+        <td data-label="Weight (KG)"><input class="input text-right nr-kg" type="number" step="0.01" min="0.01" value="${initKg}" required /></td>
+        <td class="m-del-cell"><button type="button" class="icon-btn nr-del" title="Remove">✕</button></td>
       `;
       $rows.appendChild(tr);
 
@@ -2881,7 +3019,7 @@
           </div>
         </div>
 
-      <div style="margin-bottom:10px;padding:7px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px;font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap">
+      <div class="desktop-only" style="margin-bottom:10px;padding:7px 12px;background:var(--surface);border:1px solid var(--border);border-radius:9px;font-size:12px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap">
         <span>⌨️ <strong>Keyboard Mode:</strong></span>
         <span><code>↑↓</code> + <code>Enter</code> Select</span>
         <span><code>Enter</code> Next Field</span>
@@ -3038,14 +3176,14 @@
         const rate = priceVal !== null ? Number(priceVal) : (prod ? getRate(prod) : 0);
         const avgStr = avgWtVal > 0 ? String(Number(avgWtVal)) : '';
         tr.innerHTML = `
-          <td><div class="nb-row-prod"></div></td>
-          <td class="text-right nb-stk">${prod ? (billType === 'JobWork' ? esc(prod.color) : prod.stock_qty + ' pcs') : '-'}</td>
-          <td><input type="text" inputmode="numeric" class="input nb-qty text-right" style="min-width:74px" value="${qtyVal}" required /></td>
-          <td><input type="text" inputmode="decimal" class="input nb-avgwt text-right" style="min-width:85px" value="${esc(avgStr)}" placeholder="e.g. 2.6" /></td>
-          <td class="text-right nb-row-wt" style="white-space:nowrap">-</td>
-          <td><input type="text" inputmode="decimal" class="input nb-price text-right" style="min-width:85px" value="${rate}" required /></td>
-          <td class="text-right"><strong class="nb-lt">${fmtRs(qtyVal * rate)}</strong></td>
-          <td class="text-right"><button type="button" class="icon-btn nb-del" tabindex="-1">✕</button></td>
+          <td class="m-full-cell"><div class="nb-row-prod"></div></td>
+          <td class="text-right nb-stk" data-label="${billType === 'JobWork' ? 'Color' : 'Stock'}">${prod ? (billType === 'JobWork' ? esc(prod.color) : prod.stock_qty + ' pcs') : '-'}</td>
+          <td data-label="${billType === 'JobWork' ? 'Strokes/Pcs' : 'Qty'}"><input type="text" inputmode="numeric" class="input nb-qty text-right" style="min-width:74px" value="${qtyVal}" required /></td>
+          <td data-label="Avg Wt (KG)"><input type="text" inputmode="decimal" class="input nb-avgwt text-right" style="min-width:85px" value="${esc(avgStr)}" placeholder="e.g. 2.6" /></td>
+          <td class="text-right nb-row-wt" data-label="Row Wt" style="white-space:nowrap">-</td>
+          <td data-label="${billType === 'JobWork' ? 'Per-Stroke' : 'Rate'}"><input type="text" inputmode="decimal" class="input nb-price text-right" style="min-width:85px" value="${rate}" required /></td>
+          <td class="text-right" data-label="Total"><strong class="nb-lt">${fmtRs(qtyVal * rate)}</strong></td>
+          <td class="text-right m-del-cell"><button type="button" class="icon-btn nb-del" tabindex="-1">✕</button></td>
         `;
         const $qty = tr.querySelector('.nb-qty');
         const $avgwt = tr.querySelector('.nb-avgwt');

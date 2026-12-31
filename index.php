@@ -159,6 +159,7 @@
   <script src="https://cdn.datatables.net/2.1.8/js/dataTables.min.js"></script>
   <script src="assets/vendor/jspdf.umd.min.js"></script>
   <script src="assets/vendor/jspdf.plugin.autotable.min.js"></script>
+  <script src="assets/vendor/html2canvas.min.js"></script>
   <script src="assets/app.js?v=<?= filemtime(__DIR__ . '/assets/app.js') ?>"></script>
 </body>
 </html>
