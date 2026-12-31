@@ -8,8 +8,20 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="https://cdn.datatables.net/2.1.8/css/dataTables.dataTables.min.css" />
   <link rel="stylesheet" href="assets/styles.css?v=<?= filemtime(__DIR__ . '/assets/styles.css') ?>" />
+  <link rel="stylesheet" href="assets/mobile.css?v=<?= filemtime(__DIR__ . '/assets/mobile.css') ?>" />
 </head>
 <body>
+  <!-- Mobile Branded Splash (hidden on desktop) -->
+  <div id="mobile-splash" class="no-print">
+    <div class="ms-logo">
+      <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 3v9h12V3" /><path d="M6 12v9" /><path d="M18 12v9" /><path d="M4 12h16" />
+      </svg>
+    </div>
+    <div class="ms-title">Style Molded Furniture</div>
+    <div class="ms-sub">Chair Molding &amp; Factory ERP</div>
+    <div class="ms-bar"><div class="ms-bar-fill"></div></div>
+  </div>
   <!-- Login Screen -->
   <div id="login-screen" class="login-screen hidden">
     <div class="login-card">
@@ -42,6 +54,7 @@
 
   <!-- App Shell -->
   <div class="app-shell hidden" id="app-shell">
+    <div class="sidebar-backdrop hidden no-print" id="sidebar-backdrop"></div>
     <aside class="sidebar no-print" id="sidebar">
       <div class="brand">
         <div class="brand-logo">🪑</div>
@@ -49,6 +62,7 @@
           <div class="brand-title">Style Molded</div>
           <div class="brand-sub">Factory ERP</div>
         </div>
+        <button class="icon-btn mobile-close-btn" id="btn-sidebar-close" aria-label="Close Menu">✕</button>
       </div>
 
       <nav class="nav-list" id="sidebar-nav">
@@ -93,6 +107,8 @@
         </div>
       </header>
 
+      <div id="top-progress-bar" class="hidden no-print"><div class="tpb-fill"></div></div>
+
       <main class="content" id="app-content">
         <div class="loading-state">Loading...</div>
       </main>
@@ -100,12 +116,26 @@
 
     <!-- Mobile Bottom Navigation -->
     <nav class="bottom-nav no-print">
-      <button class="bottom-item active" data-view="dashboard"><span>📊</span><small>Home</small></button>
-      <button class="bottom-item" data-view="accounts"><span>🏦</span><small>Accounts</small></button>
-      <button class="bottom-item" data-view="parties"><span>📒</span><small>Ledgers</small></button>
-      <button class="bottom-item" data-view="bills"><span>🧾</span><small>Bills</small></button>
-      <button class="bottom-item" data-view="products"><span>🪑</span><small>Stock</small></button>
-      <button class="bottom-item" data-view="staff"><span>👷</span><small>Staff</small></button>
+      <button class="bottom-item active" data-view="dashboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <small>Home</small>
+      </button>
+      <button class="bottom-item" data-view="parties">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <small>Ledgers</small>
+      </button>
+      <button class="bottom-item" data-view="bills">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        <small>Bills</small>
+      </button>
+      <button class="bottom-item" data-view="raw_material">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+        <small>Dana</small>
+      </button>
+      <button class="bottom-item" id="btn-bottom-more">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        <small>More</small>
+      </button>
     </nav>
   </div>
 
@@ -127,8 +157,8 @@
 
   <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
   <script src="https://cdn.datatables.net/2.1.8/js/dataTables.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
+  <script src="assets/vendor/jspdf.umd.min.js"></script>
+  <script src="assets/vendor/jspdf.plugin.autotable.min.js"></script>
   <script src="assets/app.js?v=<?= filemtime(__DIR__ . '/assets/app.js') ?>"></script>
 </body>
 </html>

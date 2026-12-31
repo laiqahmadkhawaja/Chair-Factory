@@ -188,6 +188,13 @@ body {
 }
 .topbar-left { display: flex; align-items: center; gap: 10px; }
 .mobile-menu-btn { display: none; font-size: 20px; }
+.mobile-close-btn { display: none; margin-left: auto; color: #94a3b8; font-size: 18px; }
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 35;
+}
 .page-title { font-size: 19px; font-weight: 700; }
 .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
@@ -528,6 +535,8 @@ table th { background: var(--surface-alt); color: var(--muted); font-weight: 600
   }
   .sidebar.open { left: 0; }
   .mobile-menu-btn { display: inline-flex; }
+  .mobile-close-btn { display: inline-flex; }
+  body.sidebar-open { overflow: hidden; }
   .topbar { padding: 10px 14px; }
   .content { padding: 14px 12px 86px; }
   .bottom-nav {

@@ -28,6 +28,7 @@
   const $modalBody = document.getElementById('modal-body');
   const $toast = document.getElementById('toast');
   const $sidebar = document.getElementById('sidebar');
+  const $sidebarBackdrop = document.getElementById('sidebar-backdrop');
   const $printArea = document.getElementById('print-area');
 
   const fmtRs = (n) => 'Rs. ' + Math.round(Number(n || 0)).toLocaleString('en-PK');
@@ -46,6 +47,22 @@
     showToast._t = setTimeout(() => $toast.classList.add('hidden'), 2800);
   }
 
+  function triggerPrint() {
+    if (window.ChairAndroid && typeof window.ChairAndroid.printPage === 'function') {
+      window.ChairAndroid.printPage();
+    } else {
+      window.print();
+    }
+  }
+
+  let activeApiCount = 0;
+  function setTopProgress(on) {
+    const bar = document.getElementById('top-progress-bar');
+    if (!bar) return;
+    activeApiCount = Math.max(0, activeApiCount + (on ? 1 : -1));
+    bar.classList.toggle('hidden', activeApiCount === 0);
+  }
+
   async function api(action, opts = {}) {
     const qs = new URLSearchParams({ action });
     if (opts.params) {
@@ -54,23 +71,28 @@
       });
     }
     const isPost = opts.method === 'POST';
-    const res = await fetch(`api/index.php?${qs.toString()}`, {
-      method: isPost ? 'POST' : 'GET',
-      headers: isPost ? { 'Content-Type': 'application/json' } : undefined,
-      body: isPost ? JSON.stringify(opts.body || {}) : undefined,
-    });
-    const data = await res.json();
-    if (res.status === 401 && data.auth_required) {
-      showLogin();
-      throw new Error('Session expired. Please login.');
+    setTopProgress(true);
+    try {
+      const res = await fetch(`api/index.php?${qs.toString()}`, {
+        method: isPost ? 'POST' : 'GET',
+        headers: isPost ? { 'Content-Type': 'application/json' } : undefined,
+        body: isPost ? JSON.stringify(opts.body || {}) : undefined,
+      });
+      const data = await res.json();
+      if (res.status === 401 && data.auth_required) {
+        showLogin();
+        throw new Error('Session expired. Please login.');
+      }
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Request failed');
+      }
+      if (isPost && state.isSqlite && !action.startsWith('sync_') && action !== 'login' && action !== 'logout') {
+        refreshSyncBadge();
+      }
+      return data;
+    } finally {
+      setTopProgress(false);
     }
-    if (!res.ok || data.error) {
-      throw new Error(data.error || 'Request failed');
-    }
-    if (isPost && state.isSqlite && !action.startsWith('sync_') && action !== 'login' && action !== 'logout') {
-      refreshSyncBadge();
-    }
-    return data;
   }
 
   function initDataTables(root = $content) {
@@ -129,11 +151,41 @@
     if (e.target === $modalBackdrop) closeModal();
   });
 
+  function openSidebar() {
+    $sidebar.classList.add('open');
+    $sidebarBackdrop?.classList.remove('hidden');
+    document.body.classList.add('sidebar-open');
+  }
+
+  function closeSidebar() {
+    $sidebar.classList.remove('open');
+    $sidebarBackdrop?.classList.add('hidden');
+    document.body.classList.remove('sidebar-open');
+  }
+
   document.getElementById('btn-mobile-menu').addEventListener('click', () => {
-    $sidebar.classList.toggle('open');
+    if ($sidebar.classList.contains('open')) closeSidebar();
+    else openSidebar();
+  });
+  document.getElementById('btn-sidebar-close')?.addEventListener('click', closeSidebar);
+  document.getElementById('btn-bottom-more')?.addEventListener('click', openSidebar);
+  $sidebarBackdrop?.addEventListener('click', closeSidebar);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $sidebar.classList.contains('open')) closeSidebar();
+  });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 768 && $sidebar.classList.contains('open')) closeSidebar();
   });
 
+  function hideMobileSplash() {
+    const sp = document.getElementById('mobile-splash');
+    if (sp && !sp.classList.contains('fade-out')) {
+      sp.classList.add('fade-out');
+    }
+  }
+
   function showLogin() {
+    hideMobileSplash();
     state.user = null;
     $appShell.classList.add('hidden');
     $loginScreen.classList.remove('hidden');
@@ -172,6 +224,7 @@
   }
 
   function showApp(user) {
+    hideMobileSplash();
     state.user = user;
     $loginScreen.classList.add('hidden');
     $appShell.classList.remove('hidden');
@@ -385,7 +438,7 @@
 
   function setActiveNav(view) {
     state.view = view;
-    $sidebar.classList.remove('open');
+    closeSidebar();
     const navKey = view === 'new_bill' ? 'bills' : (view === 'new_receiving' ? 'raw_material' : view);
     document.querySelectorAll('[data-view]').forEach((el) => {
       el.classList.toggle('active', el.dataset.view === navKey);
@@ -1014,7 +1067,7 @@
         </div>
       `;
       document.body.classList.add('printing-invoice');
-      window.print();
+      triggerPrint();
       setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
     });
   }
@@ -1389,7 +1442,7 @@
       const safeName = (p.name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_');
       document.title = `${safeName}_Ledger_${todayStr()}`;
       document.body.classList.add('printing-invoice');
-      window.print();
+      triggerPrint();
       setTimeout(() => {
         document.body.classList.remove('printing-invoice');
         document.title = prevTitle;
@@ -1569,7 +1622,7 @@
       </div>
     `;
     document.body.classList.add('printing-invoice');
-    window.print();
+    triggerPrint();
     setTimeout(() => document.body.classList.remove('printing-invoice'), 500);
   }
 
@@ -1898,7 +1951,7 @@
     const prevTitle = document.title;
     document.title = `${(s.slip_no || 'Receiving_Slip').replace(/[^a-zA-Z0-9_-]+/g, '_')}`;
     document.body.classList.add('printing-invoice');
-    window.print();
+    triggerPrint();
     setTimeout(() => {
       document.body.classList.remove('printing-invoice');
       document.title = prevTitle;
