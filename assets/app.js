@@ -55,6 +55,37 @@
     }
   }
 
+  function savePdfDoc(doc, fileName) {
+    if (window.ChairAndroid && typeof window.ChairAndroid.savePdfBase64 === 'function') {
+      const b64 = doc.output('datauristring').split(',')[1] || '';
+      window.ChairAndroid.savePdfBase64(fileName, b64);
+      return;
+    }
+    doc.save(fileName);
+    showToast(`Downloaded ${fileName}`);
+  }
+
+  async function sharePdfDoc(doc, fileName, shareTitle, shareText) {
+    if (window.ChairAndroid && typeof window.ChairAndroid.sharePdfBase64 === 'function') {
+      const b64 = doc.output('datauristring').split(',')[1] || '';
+      window.ChairAndroid.sharePdfBase64(fileName, b64, shareText || '');
+      return;
+    }
+    const blob = doc.output('blob');
+    const file = new File([blob], fileName, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ title: shareTitle, text: shareText, files: [file] });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    savePdfDoc(doc, fileName);
+    try { await navigator.clipboard.writeText(shareText || ''); } catch {}
+    showToast('PDF downloaded & summary copied! Attach PDF to share.');
+  }
+
   let activeApiCount = 0;
   function setTopProgress(on) {
     const bar = document.getElementById('top-progress-bar');
@@ -1042,8 +1073,7 @@
         margin: { left: 40, right: 40 },
       });
       const fileName = `${exp.title.replace(/[^a-zA-Z0-9]+/g, '_')}_${todayStr()}.pdf`;
-      doc.save(fileName);
-      showToast(`Downloaded ${fileName}`);
+      savePdfDoc(doc, fileName);
     });
 
     document.getElementById('rep-print').addEventListener('click', () => {
@@ -1351,31 +1381,14 @@
     document.getElementById('led-pdf').addEventListener('click', () => {
       const res = buildLedgerPdf();
       if (!res) return;
-      res.doc.save(res.fileName);
-      showToast(`Downloaded ${res.fileName}`);
+      savePdfDoc(res.doc, res.fileName);
     });
 
     document.getElementById('led-share').addEventListener('click', async () => {
       const txt = `*Style Molded Furniture - ${p.party_type} Ledger*\nParty: ${p.name}\nTotal Bills: ${fmtRs(data.total_debit)}\nTotal Paid/Returned: ${fmtRs(data.total_credit)}\n*Balance: ${fmtRs(data.closing_balance)}*`;
       const res = buildLedgerPdf();
       if (!res) return;
-      const blob = res.doc.output('blob');
-      const file = new File([blob], res.fileName, { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({
-            title: `${p.name} - Ledger`,
-            text: txt,
-            files: [file],
-          });
-          return;
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
-        }
-      }
-      res.doc.save(res.fileName);
-      try { await navigator.clipboard.writeText(txt); } catch {}
-      showToast('PDF downloaded & summary copied! Attach PDF to share.');
+      await sharePdfDoc(res.doc, res.fileName, `${p.name} - Ledger`, txt);
     });
 
     document.getElementById('led-print').addEventListener('click', () => {
@@ -2004,8 +2017,7 @@
     }
     const safeParty = (s.party_name || 'Party').replace(/[^a-zA-Z0-9_-]+/g, '_');
     const fileName = `${s.slip_no}_${safeParty}.pdf`;
-    doc.save(fileName);
-    showToast(`Downloaded ${fileName}`);
+    savePdfDoc(doc, fileName);
   }
 
   async function renderNewReceiving(opts = {}) {

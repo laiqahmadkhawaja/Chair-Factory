@@ -16,6 +16,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -42,6 +43,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import org.json.JSONObject;
 
@@ -160,6 +162,9 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new AndroidBridge(), "ChairAndroid");
 
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            if (url != null && url.startsWith("blob:")) {
+                return;
+            }
             String filename = URLUtil.guessFileName(url, contentDisposition, mimetype);
             if (!filename.endsWith(".db") && url.contains("backup")) {
                 filename = "chair_erp_backup.db";
@@ -275,8 +280,8 @@ public class MainActivity extends AppCompatActivity {
             }
 
             HttpURLConnection conn = (HttpURLConnection) new URL(OTA_VERSION_URL).openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(8000);
             conn.setInstanceFollowRedirects(true);
             if (conn.getResponseCode() != 200) {
                 conn.disconnect();
@@ -341,6 +346,64 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void printPage() {
             runOnUiThread(MainActivity.this::printCurrentPage);
+        }
+
+        @JavascriptInterface
+        public void savePdfBase64(String filename, String base64Data) {
+            new Thread(() -> {
+                try {
+                    byte[] pdfBytes = Base64.decode(base64Data, Base64.DEFAULT);
+                    String safeName = (filename == null || filename.trim().isEmpty()) ? "document.pdf" : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                        values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (uri == null) throw new IOException("MediaStore returned null URI");
+                        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                            if (out == null) throw new IOException("Failed to open output stream");
+                            out.write(pdfBytes);
+                        }
+                    } else {
+                        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        if (!dir.exists()) dir.mkdirs();
+                        try (OutputStream out = new FileOutputStream(new File(dir, safeName))) {
+                            out.write(pdfBytes);
+                        }
+                    }
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "PDF saved to Downloads: " + safeName, Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "PDF save error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void sharePdfBase64(String filename, String base64Data, String shareText) {
+            new Thread(() -> {
+                try {
+                    byte[] pdfBytes = Base64.decode(base64Data, Base64.DEFAULT);
+                    String safeName = (filename == null || filename.trim().isEmpty()) ? "ledger.pdf" : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+                    File shareDir = new File(getCacheDir(), "shared_pdfs");
+                    if (!shareDir.exists()) shareDir.mkdirs();
+                    File outFile = new File(shareDir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(pdfBytes);
+                    }
+                    Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+                    Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                    shareIntent.setType("application/pdf");
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    if (shareText != null && !shareText.isEmpty()) {
+                        shareIntent.putExtra(Intent.EXTRA_TEXT, shareText);
+                    }
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    runOnUiThread(() -> startActivity(Intent.createChooser(shareIntent, "Share PDF")));
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Share error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                }
+            }).start();
         }
 
         @JavascriptInterface
