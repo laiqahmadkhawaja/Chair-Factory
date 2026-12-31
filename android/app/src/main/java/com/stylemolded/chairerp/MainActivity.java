@@ -83,6 +83,8 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> fileUploadCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
     private final StringBuilder phpLog = new StringBuilder();
+    private volatile String allowedOnlineHost = "";
+    private volatile String webUserAgent = "";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -118,13 +120,19 @@ public class MainActivity extends AppCompatActivity {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-                if (("http".equals(scheme) || "https".equals(scheme)) && ("127.0.0.1".equals(host) || "localhost".equals(host))) {
+                if (("http".equals(scheme) || "https".equals(scheme)) && ("127.0.0.1".equals(host) || "localhost".equals(host) || (!allowedOnlineHost.isEmpty() && host.equalsIgnoreCase(allowedOnlineHost)))) {
                     return false;
                 }
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 } catch (Exception ignored) {}
                 return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                CookieManager.getInstance().flush();
             }
 
             @Override
@@ -172,6 +180,7 @@ public class MainActivity extends AppCompatActivity {
         AndroidBridge bridge = new AndroidBridge();
         webView.addJavascriptInterface(bridge, "AndroidBridge");
         webView.addJavascriptInterface(bridge, "ChairAndroid");
+        webUserAgent = webView.getSettings().getUserAgentString();
 
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
             if (url != null && (url.startsWith("blob:") || url.startsWith("data:"))) {
@@ -530,6 +539,72 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Exception e) {
                     notifyBackupResult(false, "Backup error: " + e.getMessage());
                 }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void openOnlineSite(String urlStr) {
+            runOnUiThread(() -> {
+                try {
+                    Uri u = Uri.parse(urlStr);
+                    String h = u.getHost();
+                    if (h != null) allowedOnlineHost = h.toLowerCase();
+                    if (webView != null) webView.loadUrl(urlStr);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void httpPostJsonAsync(String reqId, String urlStr, String jsonBody) {
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                int status = 0;
+                String respBody = "";
+                try {
+                    CookieManager cm = CookieManager.getInstance();
+                    cm.flush();
+                    String cookies = cm.getCookie(urlStr);
+                    conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(20000);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    if (webUserAgent != null && !webUserAgent.isEmpty()) {
+                        conn.setRequestProperty("User-Agent", webUserAgent);
+                    }
+                    if (cookies != null && !cookies.isEmpty()) {
+                        conn.setRequestProperty("Cookie", cookies);
+                    }
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write((jsonBody != null ? jsonBody : "{}").getBytes(StandardCharsets.UTF_8));
+                    }
+                    status = conn.getResponseCode();
+                    InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    if (is != null) {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+                        respBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                        is.close();
+                    }
+                } catch (Exception e) {
+                    status = 0;
+                    respBody = "{\"error\":" + JSONObject.quote(e.getMessage() != null ? e.getMessage() : "Network error") + "}";
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+                final int fStatus = status;
+                final String fBody = respBody;
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        String js = "if(window.onAndroidHttpResult){window.onAndroidHttpResult("
+                                + JSONObject.quote(reqId) + "," + fStatus + "," + JSONObject.quote(fBody) + ");}";
+                        webView.evaluateJavascript(js, null);
+                    }
+                });
             }).start();
         }
     }

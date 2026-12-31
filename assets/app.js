@@ -387,6 +387,51 @@
     }
   }
 
+  const _androidHttpPending = {};
+  window.onAndroidHttpResult = (reqId, status, body) => {
+    const cb = _androidHttpPending[reqId];
+    if (!cb) return;
+    delete _androidHttpPending[reqId];
+    cb({ status, body });
+  };
+
+  async function remotePostJson(url, payload) {
+    const bodyStr = JSON.stringify(payload || {});
+    let status = 0;
+    let text = '';
+    if (window.AndroidBridge && typeof window.AndroidBridge.httpPostJsonAsync === 'function') {
+      const reqId = 'r_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      const res = await new Promise((resolve) => {
+        _androidHttpPending[reqId] = resolve;
+        window.AndroidBridge.httpPostJsonAsync(reqId, url, bodyStr);
+      });
+      status = Number(res.status || 0);
+      text = String(res.body || '');
+    } else {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+      });
+      status = res.status;
+      text = await res.text();
+    }
+
+    if (text.trim().startsWith('<')) {
+      throw new Error('Server returned HTML instead of JSON. Tap "Open Online Site" once, wait for it to load, press Back, then Sync.');
+    }
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`Invalid server response (${status || 'network'})`);
+    }
+    if (status < 200 || status >= 300 || data.error) {
+      throw new Error(data.error || `Request failed (${status})`);
+    }
+    return data;
+  }
+
   async function runHybridSync({ silent = false, pullOnly = false } = {}) {
     if (syncInFlight) return;
     if (!navigator.onLine) {
@@ -407,19 +452,11 @@
     try {
       const base = m.server_url.replace(/\/+$/, '');
       if (!pullOnly && st.pending_items && st.pending_items.length > 0) {
-        const pushRes = await fetch(`${base}/api/index.php?action=sync_push`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sync_user: m.sync_user,
-            sync_pass: m.sync_pass,
-            ops: st.pending_items,
-          }),
+        const pushData = await remotePostJson(`${base}/api/index.php?action=sync_push`, {
+          sync_user: m.sync_user,
+          sync_pass: m.sync_pass,
+          ops: st.pending_items,
         });
-        const pushData = await pushRes.json();
-        if (!pushRes.ok || pushData.error) {
-          throw new Error(pushData.error || 'Push failed');
-        }
         if (pushData.applied_ids && pushData.applied_ids.length > 0) {
           await api('sync_mark_pushed', { method: 'POST', body: { ids: pushData.applied_ids } });
         }
@@ -428,15 +465,10 @@
         }
       }
 
-      const pullRes = await fetch(`${base}/api/index.php?action=sync_pull`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sync_user: m.sync_user, sync_pass: m.sync_pass }),
+      const pullData = await remotePostJson(`${base}/api/index.php?action=sync_pull`, {
+        sync_user: m.sync_user,
+        sync_pass: m.sync_pass,
       });
-      const pullData = await pullRes.json();
-      if (!pullRes.ok || pullData.error) {
-        throw new Error(pullData.error || 'Pull failed');
-      }
       await api('sync_apply_pull', {
         method: 'POST',
         body: { tables: pullData.tables, server_time: pullData.server_time },
@@ -485,6 +517,7 @@
           </label>
         </div>
         <div class="modal-footer form-group full" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+          ${window.AndroidBridge && typeof window.AndroidBridge.openOnlineSite === 'function' ? '<button type="button" class="btn btn-outline" id="btn-open-online">🌐 Open Online Site</button>' : ''}
           <button type="button" class="btn btn-outline" id="btn-sync-pull-only">⬇️ Pull Only (Server → Phone)</button>
           <button type="submit" class="btn btn-outline">💾 Save Settings</button>
           <button type="button" class="btn btn-primary" id="btn-sync-now">🔄 Sync Now (Push &amp; Pull)</button>
@@ -497,6 +530,15 @@
       fd.auto_sync = document.querySelector('#sync-cfg-form [name="auto_sync"]').checked;
       await api('sync_save_config', { method: 'POST', body: fd });
     };
+
+    document.getElementById('btn-open-online')?.addEventListener('click', async () => {
+      await saveCfg();
+      const url = document.querySelector('#sync-cfg-form [name="server_url"]').value.trim();
+      if (url && window.AndroidBridge?.openOnlineSite) {
+        closeModal();
+        window.AndroidBridge.openOnlineSite(url);
+      }
+    });
 
     document.getElementById('sync-cfg-form').addEventListener('submit', async (e) => {
       e.preventDefault();
