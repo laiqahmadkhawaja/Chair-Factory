@@ -254,12 +254,13 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
             $stock = (int)($in['stock_qty'] ?? 0);
             $min = (int)($in['min_stock'] ?? 25);
             $trackStock = isset($in['track_stock']) ? (int)$in['track_stock'] : 1;
+            $pipesPerUnit = max(0, (int)($in['pipes_per_unit'] ?? 0));
             if ($id > 0) {
-                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, purchase_price=?, unit_price=?, molding_rate=?, min_stock=?, track_stock=? WHERE id=?")
-                    ->execute([$sku, $name, $catId, $color, $purchasePrice, $unitPrice, $moldingRate, $min, $trackStock, $id]);
+                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, purchase_price=?, unit_price=?, molding_rate=?, min_stock=?, track_stock=?, pipes_per_unit=? WHERE id=?")
+                    ->execute([$sku, $name, $catId, $color, $purchasePrice, $unitPrice, $moldingRate, $min, $trackStock, $pipesPerUnit, $id]);
             } else {
-                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, purchase_price, unit_price, molding_rate, stock_qty, min_stock, track_stock) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                    ->execute([$sku, $name, $catId, $color, $purchasePrice, $unitPrice, $moldingRate, $stock, $min, $trackStock]);
+                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, purchase_price, unit_price, molding_rate, stock_qty, min_stock, track_stock, pipes_per_unit) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$sku, $name, $catId, $color, $purchasePrice, $unitPrice, $moldingRate, $stock, $min, $trackStock, $pipesPerUnit]);
             }
             return;
         }
@@ -287,7 +288,9 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
 
             $subtotal = 0.0;
             $sumRowWt = 0.0;
+            $sumPipes = 0;
             $clean = [];
+            $stmtPP = $pdo->prepare("SELECT pipes_per_unit FROM products WHERE id=?");
             foreach ($items as $it) {
                 $pid = resolve_id_by($pdo, 'products', 'sku', (string)($it['_product_sku'] ?? ''), (int)($it['product_id'] ?? 0));
                 $qty = (int)($it['qty'] ?? 0);
@@ -295,10 +298,17 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
                 $rowWt = round($qty * $avgWt, 2);
                 $price = (float)($it['unit_price'] ?? 0);
                 if ($pid <= 0 || $qty <= 0) continue;
+                if (isset($it['pipes_used'])) {
+                    $rowPipes = max(0, (int)$it['pipes_used']);
+                } else {
+                    $stmtPP->execute([$pid]);
+                    $rowPipes = $qty * max(0, (int)$stmtPP->fetchColumn());
+                }
                 $lt = $qty * $price;
                 $subtotal += $lt;
                 $sumRowWt += $rowWt;
-                $clean[] = [$pid, $qty, $avgWt, $rowWt, $price, $lt];
+                $sumPipes += $rowPipes;
+                $clean[] = [$pid, $qty, $avgWt, $rowWt, $rowPipes, $price, $lt];
             }
             if (!$clean) return;
             if ($weightKg <= 0 && $sumRowWt > 0) $weightKg = round($sumRowWt, 2);
@@ -307,15 +317,15 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
             $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id),0)+1001 FROM bills")->fetchColumn();
             $billNo = $prefix . $nextNum;
 
-            $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, weight_kg, scrap_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-                ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $user['id']]);
+            $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, weight_kg, scrap_kg, pipes_used, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $sumPipes, $notes, $user['id']]);
             $billId = (int)$pdo->lastInsertId();
-            $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, unit_price, line_total) VALUES (?,?,?,?,?,?,?)");
+            $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, pipes_used, unit_price, line_total) VALUES (?,?,?,?,?,?,?,?)");
             $updStock = $billType === 'Sale'
                 ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
                 : ($billType === 'Purchase' ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1") : null);
             foreach ($clean as $c) {
-                $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5]]);
+                $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5], $c[6]]);
                 if ($updStock) $updStock->execute([$c[1], $c[0]]);
             }
             if ($paidNow > 0 && $accountId > 0) {
@@ -349,7 +359,9 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
 
             $subtotal = 0.0;
             $sumRowWt = 0.0;
+            $sumPipes = 0;
             $clean = [];
+            $stmtPP = $pdo->prepare("SELECT pipes_per_unit FROM products WHERE id=?");
             foreach ($items as $it) {
                 $pid = resolve_id_by($pdo, 'products', 'sku', (string)($it['_product_sku'] ?? ''), (int)($it['product_id'] ?? 0));
                 $qty = (int)($it['qty'] ?? 0);
@@ -357,21 +369,28 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
                 $rowWt = round($qty * $avgWt, 2);
                 $price = (float)($it['unit_price'] ?? 0);
                 if ($pid <= 0 || $qty <= 0) continue;
+                if (isset($it['pipes_used'])) {
+                    $rowPipes = max(0, (int)$it['pipes_used']);
+                } else {
+                    $stmtPP->execute([$pid]);
+                    $rowPipes = $qty * max(0, (int)$stmtPP->fetchColumn());
+                }
                 $lt = $qty * $price;
                 $subtotal += $lt;
                 $sumRowWt += $rowWt;
-                $clean[] = [$pid, $qty, $avgWt, $rowWt, $price, $lt];
+                $sumPipes += $rowPipes;
+                $clean[] = [$pid, $qty, $avgWt, $rowWt, $rowPipes, $price, $lt];
             }
             if ($weightKg <= 0 && $sumRowWt > 0) $weightKg = round($sumRowWt, 2);
             $total = max(0.0, $subtotal - $discount);
-            $pdo->prepare("UPDATE bills SET bill_type=?, party_id=?, bill_date=?, subtotal=?, discount=?, total_amount=?, weight_kg=?, scrap_kg=?, notes=? WHERE id=?")
-                ->execute([$billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $id]);
-            $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, unit_price, line_total) VALUES (?,?,?,?,?,?,?)");
+            $pdo->prepare("UPDATE bills SET bill_type=?, party_id=?, bill_date=?, subtotal=?, discount=?, total_amount=?, weight_kg=?, scrap_kg=?, pipes_used=?, notes=? WHERE id=?")
+                ->execute([$billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $sumPipes, $notes, $id]);
+            $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, pipes_used, unit_price, line_total) VALUES (?,?,?,?,?,?,?,?)");
             $updStock = $billType === 'Sale'
                 ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
                 : ($billType === 'Purchase' ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1") : null);
             foreach ($clean as $c) {
-                $insItem->execute([$id, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5]]);
+                $insItem->execute([$id, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5], $c[6]]);
                 if ($updStock) $updStock->execute([$c[1], $c[0]]);
             }
             return;
@@ -468,10 +487,11 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
         case 'save_raw_material_item': {
             $name = trim((string)($in['name'] ?? ''));
             $cat = trim((string)($in['category'] ?? 'Polymer / Dana'));
+            $trackType = ($in['tracking_type'] ?? 'Weight') === 'Piece' ? 'Piece' : 'Weight';
             if ($name === '') return;
             $id = resolve_id_by($pdo, 'raw_material_items', 'name', $name, (int)($in['id'] ?? 0));
-            if ($id > 0) $pdo->prepare("UPDATE raw_material_items SET name=?, category=? WHERE id=?")->execute([$name, $cat, $id]);
-            else $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$name, $cat]);
+            if ($id > 0) $pdo->prepare("UPDATE raw_material_items SET name=?, category=?, tracking_type=? WHERE id=?")->execute([$name, $cat, $trackType, $id]);
+            else $pdo->prepare("INSERT INTO raw_material_items (name, category, tracking_type) VALUES (?,?,?)")->execute([$name, $cat, $trackType]);
             return;
         }
         case 'create_raw_material': {
@@ -480,17 +500,18 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
             $entryDate = trim((string)($in['entry_date'] ?? date('Y-m-d')));
             $matName = trim((string)($in['material_name'] ?? 'PP Dana / Granules'));
             $matCat = trim((string)($in['material_category'] ?? 'Polymer / Dana'));
+            $trackType = ($in['tracking_type'] ?? 'Weight') === 'Piece' ? 'Piece' : 'Weight';
             $color = trim((string)($in['color'] ?? ''));
             $unitId = !empty($in['unit_id']) ? resolve_id_by($pdo, 'units', 'name', (string)($in['_unit_name'] ?? ''), (int)$in['unit_id']) : null;
             $unitQty = max(0.0, (float)($in['unit_qty'] ?? 0));
-            $weightKg = (float)($in['weight_kg'] ?? 0);
+            $weightKg = max(0.0, (float)($in['weight_kg'] ?? 0));
             $notes = trim((string)($in['notes'] ?? ''));
-            if ($partyId <= 0 || $weightKg <= 0 || $matName === '') return;
+            if ($partyId <= 0 || $matName === '' || ($trackType === 'Weight' && $weightKg <= 0) || ($trackType === 'Piece' && $unitQty <= 0)) return;
             if (resolve_id_by($pdo, 'raw_material_items', 'name', $matName) === 0) {
-                $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$matName, $matCat]);
+                $pdo->prepare("INSERT INTO raw_material_items (name, category, tracking_type) VALUES (?,?,?)")->execute([$matName, $matCat, $trackType]);
             }
-            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-                ->execute([$partyId, $entryType, $entryDate, $matName, $color, $unitId ?: null, $unitQty, $unitQty, $weightKg, $notes, $user['id']]);
+            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, tracking_type, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                ->execute([$partyId, $entryType, $entryDate, $matName, $trackType, $color, $unitId ?: null, $unitQty, $unitQty, $weightKg, $notes, $user['id']]);
             return;
         }
         case 'create_receiving_slip': {
@@ -511,26 +532,27 @@ function replay_sync_op(PDO $pdo, string $driver, array $user, string $action, a
             foreach ($items as $it) {
                 $matName = trim((string)($it['material_name'] ?? ''));
                 $matCat = trim((string)($it['material_category'] ?? 'Polymer / Dana'));
+                $trackType = ($it['tracking_type'] ?? 'Weight') === 'Piece' ? 'Piece' : 'Weight';
                 $color = trim((string)($it['color'] ?? ''));
                 $unitId = !empty($it['unit_id']) ? resolve_id_by($pdo, 'units', 'name', (string)($it['_unit_name'] ?? ''), (int)$it['unit_id']) : null;
                 $unitQty = max(0.0, (float)($it['unit_qty'] ?? 0));
-                $weightKg = (float)($it['weight_kg'] ?? 0);
-                if ($matName === '' || $weightKg <= 0) continue;
+                $weightKg = max(0.0, (float)($it['weight_kg'] ?? 0));
+                if ($matName === '' || ($trackType === 'Weight' && $weightKg <= 0) || ($trackType === 'Piece' && $unitQty <= 0)) continue;
                 $totalUnits += $unitQty;
                 $totalWeightKg += $weightKg;
-                $clean[] = [$matName, $matCat, $color, $unitId ?: null, $unitQty, $weightKg];
+                $clean[] = [$matName, $matCat, $trackType, $color, $unitId ?: null, $unitQty, $weightKg];
             }
             if (!$clean) return;
             $pdo->prepare("INSERT INTO receiving_slips (slip_no, party_id, slip_date, vehicle_no, total_units, total_weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
                 ->execute([$slipNo, $partyId, $slipDate, $vehicleNo, $totalUnits, $totalWeightKg, $notes, $user['id']]);
             $slipId = (int)$pdo->lastInsertId();
             $itemNotes = $slipNo . ($vehicleNo !== '' ? ' • ' . $vehicleNo : '') . ($notes !== '' ? ' • ' . $notes : '');
-            foreach ($clean as [$matName, $matCat, $color, $unitId, $unitQty, $weightKg]) {
+            foreach ($clean as [$matName, $matCat, $trackType, $color, $unitId, $unitQty, $weightKg]) {
                 if (resolve_id_by($pdo, 'raw_material_items', 'name', $matName) === 0) {
-                    $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$matName, $matCat ?: 'Polymer / Dana']);
+                    $pdo->prepare("INSERT INTO raw_material_items (name, category, tracking_type) VALUES (?,?,?)")->execute([$matName, $matCat ?: 'Polymer / Dana', $trackType]);
                 }
-                $pdo->prepare("INSERT INTO raw_material_entries (party_id, slip_id, entry_type, entry_date, material_name, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,'MaterialIn',?,?,?,?,?,?,?,?,?)")
-                    ->execute([$partyId, $slipId, $slipDate, $matName, $color, $unitId, $unitQty, $unitQty, $weightKg, $itemNotes, $user['id']]);
+                $pdo->prepare("INSERT INTO raw_material_entries (party_id, slip_id, entry_type, entry_date, material_name, tracking_type, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,'MaterialIn',?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$partyId, $slipId, $slipDate, $matName, $trackType, $color, $unitId, $unitQty, $unitQty, $weightKg, $itemNotes, $user['id']]);
             }
             return;
         }

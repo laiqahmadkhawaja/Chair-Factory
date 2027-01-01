@@ -1481,7 +1481,7 @@
           <div>
             <div class="card-title">${esc(p.name)} <span class="badge ${isSup ? 'badge-amber' : 'badge-teal'}">${esc(p.party_type)}</span></div>
             <div class="party-meta">${esc(p.city)} ${p.phone ? '• ' + esc(p.phone) : ''} ${p.address ? '• ' + esc(p.address) : ''}</div>
-            ${!isSup && data.material_summary ? `<div class="party-meta" style="margin-top:4px">⚖️ Dana In: <strong>${data.material_summary.material_in_kg} kg</strong> • Used: <strong>${data.material_summary.used_kg} kg</strong> • Scrap: <strong>${data.material_summary.scrap_kg} kg</strong> • Remaining: <strong style="color:var(--primary)">${data.material_summary.balance_kg} kg</strong></div>` : ''}
+            ${!isSup && data.material_summary ? `<div class="party-meta" style="margin-top:4px">⚖️ Dana In: <strong>${data.material_summary.material_in_kg} kg</strong> • Used: <strong>${data.material_summary.used_kg} kg</strong> • Scrap: <strong>${data.material_summary.scrap_kg} kg</strong> • Remaining: <strong style="color:var(--primary)">${data.material_summary.balance_kg} kg</strong>${(data.material_summary.pipes_in > 0 || data.material_summary.pipes_used > 0) ? `<br>🔩 Pipes In: <strong>${data.material_summary.pipes_in} pcs</strong> • Used: <strong>${data.material_summary.pipes_used} pcs</strong> • Remaining: <strong style="color:var(--primary)">${data.material_summary.pipes_balance} pcs</strong>` : ''}</div>` : ''}
           </div>
           <div style="text-align:right">
             <div class="kpi-label">${isSup ? 'Payable Balance' : 'Receivable Balance'}</div>
@@ -1829,6 +1829,7 @@
           </div>
           <div style="text-align:right">
             ${totalWtOut > 0 ? `<div><strong>Items Wt:</strong> ${itemsWt} kg ${scrapWt > 0 ? `• <strong>Scrap:</strong> ${scrapWt} kg` : ''} • <strong>Total Weight Out:</strong> ${totalWtOut} kg</div>` : ''}
+            ${Number(b.pipes_used || 0) > 0 ? `<div><strong>Pipes Used:</strong> ${b.pipes_used} pcs</div>` : ''}
             ${b.notes ? `<div><strong>Notes / Bilty:</strong> ${esc(b.notes)}</div>` : ''}
           </div>
         </div>
@@ -1864,6 +1865,7 @@
           ${totalWtOut > 0 ? `<div><span>Items Weight:</span><span>${itemsWt} kg</span></div>` : ''}
           ${scrapWt > 0 ? `<div><span>Scrap / Waste:</span><span>${scrapWt} kg</span></div>` : ''}
           ${totalWtOut > 0 ? `<div><span><strong>Total Weight Out:</strong></span><span><strong>${totalWtOut} kg</strong></span></div>` : ''}
+          ${Number(b.pipes_used || 0) > 0 ? `<div><span>Pipes Used:</span><span>${b.pipes_used} pcs</span></div>` : ''}
           <div><span>Subtotal:</span><span>${fmtRs(b.subtotal)}</span></div>
           <div><span>Discount:</span><span>-${fmtRs(b.discount)}</span></div>
           <div><span>Bill Total:</span><span>${fmtRs(b.total_amount)}</span></div>
@@ -2015,13 +2017,14 @@
               <div class="card-header"><span class="card-title">Saved Raw Materials Catalog (Name &amp; Category)</span></div>
               <div class="table-wrap">
                 <table class="dt-table">
-                  <thead><tr><th>Material Name</th><th>Category</th><th class="text-right">Actions</th></tr></thead>
+                  <thead><tr><th>Material Name</th><th>Category</th><th>Tracking</th><th class="text-right">Actions</th></tr></thead>
                   <tbody>
                     ${state.rawMaterialItems
                       .map(
                         (it) => `<tr>
                           <td><strong>${esc(it.name)}</strong></td>
                           <td><span class="ss-tag">${esc(it.category)}</span></td>
+                          <td><span class="badge ${it.tracking_type === 'Piece' ? 'badge-amber' : 'badge-teal'}">${it.tracking_type === 'Piece' ? 'Pieces (Pcs)' : 'Weight (KG)'}</span></td>
                           <td class="text-right" style="white-space:nowrap">
                             <button class="btn btn-outline btn-sm" data-edit-rmi="${it.id}">Edit</button>
                             <button class="btn btn-danger btn-sm" data-del-rmi="${it.id}">Del</button>
@@ -2037,7 +2040,7 @@
               <div class="card-header"><span class="card-title">Party-Wise Raw Material (Dana) Balance</span></div>
               <div class="table-wrap">
                 <table class="dt-table">
-                  <thead><tr><th>Party / Client</th><th class="text-right">Material In (KG)</th><th class="text-right">Used in Bills (KG)</th><th class="text-right">Scrap Out (KG)</th><th class="text-right">Remaining Dana (KG)</th><th class="text-right">Quick Entry</th></tr></thead>
+                  <thead><tr><th>Party / Client</th><th class="text-right">Dana In (KG)</th><th class="text-right">Used (KG)</th><th class="text-right">Scrap (KG)</th><th class="text-right">Remaining Dana</th><th class="text-right">Pipes Bal (Pcs)</th><th class="text-right">Quick Entry</th></tr></thead>
                   <tbody>
                     ${res.summary
                       .map(
@@ -2047,6 +2050,7 @@
                           <td class="text-right">${s.used_kg} kg</td>
                           <td class="text-right amt-debit">${s.scrap_kg} kg</td>
                           <td class="text-right"><strong>${s.balance_kg} kg</strong></td>
+                          <td class="text-right"><strong>${Number(s.pipes_balance || 0)} pcs</strong><div class="party-meta">In: ${Number(s.pipes_in || 0)} • Used: ${Number(s.pipes_used || 0)}</div></td>
                           <td class="text-right" style="white-space:nowrap">
                             <button class="btn btn-outline btn-sm" data-rm-in="${s.id}">+ In</button>
                             <button class="btn btn-outline btn-sm" data-rm-sc="${s.id}">+ Scrap</button>
@@ -2072,8 +2076,8 @@
                           <td><span class="badge ${e.entry_type === 'MaterialIn' ? 'badge-green' : 'badge-amber'}">${e.entry_type === 'MaterialIn' ? 'Material In' : 'Scrap Out'}</span></td>
                           <td><strong>${esc(e.party_name)}</strong></td>
                           <td><span class="ss-tag">${esc(e.material_name)}${e.color ? ' (' + esc(e.color) + ')' : ''}</span>${e.slip_no ? `<div class="party-meta">${esc(e.slip_no)}</div>` : ''}</td>
-                          <td class="text-right">${e.unit_qty > 0 && e.unit_name ? `${e.unit_qty} × ${esc(e.unit_name)}` : (e.bags || '-')}</td>
-                          <td class="text-right"><strong>${e.weight_kg} kg</strong></td>
+                          <td class="text-right">${e.tracking_type === 'Piece' ? `<strong>${Number(e.unit_qty || 0)} pcs</strong>` : (e.unit_qty > 0 && e.unit_name ? `${e.unit_qty} × ${esc(e.unit_name)}` : (e.bags || '-'))}</td>
+                          <td class="text-right"><strong>${e.tracking_type === 'Piece' && Number(e.weight_kg) === 0 ? '-' : e.weight_kg + ' kg'}</strong></td>
                           <td>${esc(e.notes || '-')}</td>
                           <td class="text-right"><button class="btn btn-danger btn-sm" data-del-rm="${e.id}">Del</button></td>
                         </tr>`
@@ -2410,12 +2414,14 @@
       const tr = document.createElement('tr');
       const matName = matItem ? matItem.name : (state.rawMaterialItems[0]?.name || 'PP Dana / Granules');
       const matCat = matItem ? matItem.category : (state.rawMaterialItems[0]?.category || 'Polymer / Dana');
-      const initKg = defaultUnit ? Number(defaultUnit.kg_per_unit) : 25;
+      const trackType = matItem ? (matItem.tracking_type || 'Weight') : (state.rawMaterialItems[0]?.tracking_type || 'Weight');
+      const initKg = trackType === 'Piece' ? 0 : (defaultUnit ? Number(defaultUnit.kg_per_unit) : 25);
       tr.innerHTML = `
         <td class="m-full-cell">
           <div class="nr-mat-ss"></div>
           <input type="hidden" class="nr-mat-name" value="${esc(matName)}" />
           <input type="hidden" class="nr-mat-cat" value="${esc(matCat)}" />
+          <input type="hidden" class="nr-mat-track" value="${esc(trackType)}" />
         </td>
         <td data-label="Color / Shade"><input class="input nr-color" placeholder="e.g. White / Blue" /></td>
         <td data-label="Unit">
@@ -2423,8 +2429,8 @@
             ${state.units.map((u) => `<option value="${u.id}" data-kg="${u.kg_per_unit}" ${defaultUnit && u.id === defaultUnit.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
           </select>
         </td>
-        <td data-label="Qty / Units"><input class="input text-right nr-qty" type="number" step="0.5" min="0" value="1" /></td>
-        <td data-label="Weight (KG)"><input class="input text-right nr-kg" type="number" step="0.01" min="0.01" value="${initKg}" required /></td>
+        <td data-label="Qty / Units / Pcs"><input class="input text-right nr-qty" type="number" step="0.5" min="0" value="1" /></td>
+        <td data-label="Weight (KG)"><input class="input text-right nr-kg" type="number" step="0.01" min="0" value="${initKg}" /></td>
         <td class="m-del-cell"><button type="button" class="icon-btn nr-del" title="Remove">✕</button></td>
       `;
       $rows.appendChild(tr);
@@ -2433,7 +2439,7 @@
         placeholder: 'Material or type new...',
         items: state.rawMaterialItems,
         getLabel: (it) => it.name,
-        getTag: (it) => it.category,
+        getTag: (it) => it.tracking_type === 'Piece' ? 'Pieces' : it.category,
         value: matItem ? matItem.id : (state.rawMaterialItems[0]?.id || null),
         allowCustom: true,
         initialText: matName,
@@ -2441,6 +2447,13 @@
           if (it) {
             tr.querySelector('.nr-mat-name').value = it.name;
             tr.querySelector('.nr-mat-cat').value = it.category;
+            tr.querySelector('.nr-mat-track').value = it.tracking_type || 'Weight';
+            if (it.tracking_type === 'Piece') {
+              tr.querySelector('.nr-kg').value = '0';
+              recalcTotals();
+            } else {
+              recalcRowKg();
+            }
           } else if (customText !== undefined) {
             tr.querySelector('.nr-mat-name').value = customText;
           }
@@ -2448,6 +2461,10 @@
       });
 
       const recalcRowKg = () => {
+        if (tr.querySelector('.nr-mat-track').value === 'Piece') {
+          recalcTotals();
+          return;
+        }
         const sel = tr.querySelector('.nr-unit');
         const u = state.units.find((x) => x.id === Number(sel.value));
         const qty = Number(tr.querySelector('.nr-qty').value || 0);
@@ -2492,12 +2509,13 @@
       $rows.querySelectorAll('tr').forEach((tr) => {
         const matName = tr.querySelector('.nr-mat-name').value.trim();
         const matCat = tr.querySelector('.nr-mat-cat').value.trim();
+        const trackingType = tr.querySelector('.nr-mat-track').value || 'Weight';
         const color = tr.querySelector('.nr-color').value.trim();
         const unitId = tr.querySelector('.nr-unit').value ? Number(tr.querySelector('.nr-unit').value) : null;
         const unitQty = Number(tr.querySelector('.nr-qty').value || 0);
         const weightKg = Number(tr.querySelector('.nr-kg').value || 0);
-        if (matName && weightKg > 0) {
-          items.push({ material_name: matName, material_category: matCat, color, unit_id: unitId, unit_qty: unitQty, weight_kg: weightKg });
+        if (matName && ((trackingType === 'Weight' && weightKg > 0) || (trackingType === 'Piece' && unitQty > 0))) {
+          items.push({ material_name: matName, material_category: matCat, tracking_type: trackingType, color, unit_id: unitId, unit_qty: unitQty, weight_kg: weightKg });
         }
       });
       if (!items.length) {
@@ -2555,8 +2573,9 @@
     openModal(
       item ? 'Edit Raw Material' : 'Save Raw Material (Name & Category)',
       `<form id="rmi-form" class="form-grid">
-        <div class="form-group full"><label>Raw Material Name *</label><input class="input" name="name" required value="${esc(item?.name || '')}" placeholder="e.g. PP Dana / HDPE / Masterbatch" /></div>
-        <div class="form-group full"><label>Category *</label><input class="input" name="category" required value="${esc(item?.category || 'Polymer / Dana')}" placeholder="e.g. Polymer / Dana, Filler, Scrap / Waste" /></div>
+        <div class="form-group full"><label>Raw Material Name *</label><input class="input" name="name" required value="${esc(item?.name || '')}" placeholder="e.g. PP Dana / Chair Pipe / Masterbatch" /></div>
+        <div class="form-group"><label>Category *</label><input class="input" name="category" required value="${esc(item?.category || 'Polymer / Dana')}" placeholder="e.g. Polymer / Dana, Pipes / Hardware" /></div>
+        <div class="form-group"><label>Track By *</label><select name="tracking_type"><option value="Weight" ${!item || item.tracking_type !== 'Piece' ? 'selected' : ''}>Weight (KG / Bags)</option><option value="Piece" ${item?.tracking_type === 'Piece' ? 'selected' : ''}>Pieces (Pipes / Units)</option></select></div>
         <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Raw Material</button></div>
       </form>`
     );
@@ -3217,9 +3236,13 @@
                   <input class="input" type="text" inputmode="decimal" id="nb-scrap-kg" value="${editBill ? Number(editBill.scrap_kg || 0) : 0}" placeholder="Optional" />
                 </div>
               </div>
-              <div style="display:flex;justify-content:space-between;margin-bottom:10px;padding:7px 10px;background:var(--bg);border-radius:8px;font-size:13px">
+              <div style="display:flex;justify-content:space-between;margin-bottom:6px;padding:7px 10px;background:var(--bg);border-radius:8px;font-size:13px">
                 <span>Total Weight Out (Items + Scrap)</span>
                 <strong id="nb-total-wt-out">0 kg</strong>
+              </div>
+              <div style="display:flex;justify-content:space-between;margin-bottom:10px;padding:7px 10px;background:var(--bg);border-radius:8px;font-size:13px">
+                <span>Total Pipes Used</span>
+                <strong id="nb-pipes-used">0 pcs</strong>
               </div>
               <div class="form-group" style="margin-bottom:10px">
                 <label>Discount (Rs.)</label>
@@ -3278,14 +3301,18 @@
       const recalc = () => {
         let sub = 0;
         let sumWt = 0;
+        let sumPipes = 0;
         let hasAvgWt = false;
         $tbody.querySelectorAll('tr').forEach((tr) => {
+          const pr = tr._getProduct ? tr._getProduct() : null;
           const qty = Number(tr.querySelector('.nb-qty').value || 0);
           const avgWt = Number(tr.querySelector('.nb-avgwt').value || 0);
           const price = Number(tr.querySelector('.nb-price').value || 0);
           const rowWt = qty * avgWt;
+          const rowPipes = pr ? qty * Number(pr.pipes_per_unit || 0) : 0;
           if (avgWt > 0) hasAvgWt = true;
           sumWt += rowWt;
+          sumPipes += rowPipes;
           tr.querySelector('.nb-row-wt').textContent = rowWt > 0 ? `${Number(rowWt.toFixed(2))} kg` : '-';
           const lt = qty * price;
           tr.querySelector('.nb-lt').textContent = fmtRs(lt);
@@ -3295,6 +3322,7 @@
           document.getElementById('nb-weight-kg').value = sumWt > 0 ? String(Number(sumWt.toFixed(2))) : '0';
         }
         updateTotalWeightOut();
+        document.getElementById('nb-pipes-used').textContent = `${sumPipes} pcs`;
         const disc = Number(document.getElementById('nb-discount').value || 0);
         document.getElementById('nb-subtotal').textContent = fmtRs(sub);
         document.getElementById('nb-net').textContent = fmtRs(Math.max(0, sub - disc));
@@ -3465,10 +3493,12 @@
         const items = [...$tbody.querySelectorAll('tr')]
           .map((tr) => {
             const pr = tr._getProduct();
+            const qty = Number(tr.querySelector('.nb-qty').value || 0);
             return {
               product_id: pr ? pr.id : 0,
-              qty: Number(tr.querySelector('.nb-qty').value || 0),
+              qty,
               avg_weight_kg: Number(tr.querySelector('.nb-avgwt').value || 0),
+              pipes_used: pr ? qty * Number(pr.pipes_per_unit || 0) : 0,
               unit_price: Number(tr.querySelector('.nb-price').value || 0),
             };
           })
@@ -3613,6 +3643,7 @@
         <div class="form-group"><label>Sale Rate (if sold directly)</label><input class="input" type="number" name="unit_price" value="${pr ? pr.unit_price : 1200}" /></div>
         <div class="form-group"><label>Track Stock?</label><select name="track_stock"><option value="0" ${!pr || !Number(pr.track_stock) ? 'selected' : ''}>No (Job-Work / Molding Only)</option><option value="1" ${pr && Number(pr.track_stock) ? 'selected' : ''}>Yes (Track Finished Stock)</option></select></div>
         <div class="form-group"><label>Stock Qty (if tracked)</label><input class="input" type="number" name="stock_qty" value="${pr ? pr.stock_qty : 0}" /></div>
+        <div class="form-group full"><label>Pipes per Chair (e.g. 4 for pipe-leg chairs, 0 if none)</label><input class="input" type="number" min="0" name="pipes_per_unit" value="${pr ? Number(pr.pipes_per_unit || 0) : 0}" /></div>
         <div class="modal-footer form-group full"><button type="submit" class="btn btn-primary">Save Chair Model</button></div>
       </form>`
     );

@@ -60,16 +60,25 @@ function compute_account_balance(PDO $pdo, int $accountId, float $opening): floa
 }
 
 function get_party_material_summary(PDO $pdo, int $partyId): array {
-    $inKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='MaterialIn'")->fetchColumn();
-    $scrapEntryKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='ScrapOut'")->fetchColumn();
+    $inKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='MaterialIn' AND COALESCE(tracking_type,'Weight')='Weight'")->fetchColumn();
+    $scrapEntryKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='ScrapOut' AND COALESCE(tracking_type,'Weight')='Weight'")->fetchColumn();
     $usedBillKg = (float)$pdo->query("SELECT COALESCE(SUM(weight_kg),0) FROM bills WHERE party_id=$partyId AND bill_type IN ('JobWork','Sale')")->fetchColumn();
     $scrapBillKg = (float)$pdo->query("SELECT COALESCE(SUM(scrap_kg),0) FROM bills WHERE party_id=$partyId AND bill_type IN ('JobWork','Sale')")->fetchColumn();
     $scrapTotal = $scrapEntryKg + $scrapBillKg;
+
+    $pipesIn = (int)$pdo->query("SELECT COALESCE(SUM(unit_qty),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='MaterialIn' AND tracking_type='Piece'")->fetchColumn();
+    $pipesOutEntry = (int)$pdo->query("SELECT COALESCE(SUM(unit_qty),0) FROM raw_material_entries WHERE party_id=$partyId AND entry_type='ScrapOut' AND tracking_type='Piece'")->fetchColumn();
+    $pipesUsedBill = (int)$pdo->query("SELECT COALESCE(SUM(pipes_used),0) FROM bills WHERE party_id=$partyId AND bill_type IN ('JobWork','Sale')")->fetchColumn();
+    $pipesUsedTotal = $pipesUsedBill + $pipesOutEntry;
+
     return [
         'material_in_kg' => $inKg,
         'used_kg' => $usedBillKg,
         'scrap_kg' => $scrapTotal,
         'balance_kg' => $inKg - $usedBillKg - $scrapTotal,
+        'pipes_in' => $pipesIn,
+        'pipes_used' => $pipesUsedTotal,
+        'pipes_balance' => $pipesIn - $pipesUsedTotal,
     ];
 }
 
@@ -361,7 +370,7 @@ try {
                 $tb = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM bills WHERE party_id=$pid AND $btFilter")->fetchColumn();
                 $tr = (float)$pdo->query("SELECT COALESCE(SUM(br.total_amount),0) FROM bill_returns br JOIN bills b ON b.id=br.bill_id WHERE b.party_id=$pid AND $btFilter")->fetchColumn();
                 $tp = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM payments WHERE party_id=$pid AND $ptFilter")->fetchColumn();
-                $ms = !$isSup ? get_party_material_summary($pdo, $pid) : ['material_in_kg' => 0, 'used_kg' => 0, 'scrap_kg' => 0, 'balance_kg' => 0];
+                $ms = !$isSup ? get_party_material_summary($pdo, $pid) : ['material_in_kg' => 0, 'used_kg' => 0, 'scrap_kg' => 0, 'balance_kg' => 0, 'pipes_in' => 0, 'pipes_used' => 0, 'pipes_balance' => 0];
                 $partyBalances[] = [
                     'id' => $pid,
                     'party_type' => $pt['party_type'],
@@ -377,6 +386,9 @@ try {
                     'used_kg' => $ms['used_kg'],
                     'scrap_kg' => $ms['scrap_kg'],
                     'material_balance_kg' => $ms['balance_kg'],
+                    'pipes_in' => $ms['pipes_in'],
+                    'pipes_used' => $ms['pipes_used'],
+                    'pipes_balance' => $ms['pipes_balance'],
                 ];
             }
 
@@ -562,13 +574,14 @@ try {
             $stock = (int)($in['stock_qty'] ?? 0);
             $minStock = (int)($in['min_stock'] ?? 25);
             $trackStock = !empty($in['track_stock']) ? 1 : 0;
+            $pipesPerUnit = max(0, (int)($in['pipes_per_unit'] ?? 0));
 
             if ($id) {
-                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, molding_rate=?, purchase_price=?, unit_price=?, stock_qty=?, min_stock=?, track_stock=? WHERE id=?")
-                    ->execute([$sku, $name, $catId, $color, $moldingRate, $purPrice, $unitPrice, $stock, $minStock, $trackStock, $id]);
+                $pdo->prepare("UPDATE products SET sku=?, name=?, category_id=?, color=?, molding_rate=?, purchase_price=?, unit_price=?, stock_qty=?, min_stock=?, track_stock=?, pipes_per_unit=? WHERE id=?")
+                    ->execute([$sku, $name, $catId, $color, $moldingRate, $purPrice, $unitPrice, $stock, $minStock, $trackStock, $pipesPerUnit, $id]);
             } else {
-                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, molding_rate, purchase_price, unit_price, stock_qty, min_stock, track_stock) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                    ->execute([$sku, $name, $catId, $color, $moldingRate, $purPrice, $unitPrice, $stock, $minStock, $trackStock]);
+                $pdo->prepare("INSERT INTO products (sku, name, category_id, color, molding_rate, purchase_price, unit_price, stock_qty, min_stock, track_stock, pipes_per_unit) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$sku, $name, $catId, $color, $moldingRate, $purPrice, $unitPrice, $stock, $minStock, $trackStock, $pipesPerUnit]);
             }
             json_response(['ok' => true]);
         }
@@ -611,7 +624,9 @@ try {
                 $pt['total_returns'] = $totalReturns;
                 $pt['total_payments'] = $totalPayments;
                 $pt['current_balance'] = (float)$pt['opening_balance'] + $totalBills - $totalReturns - $totalPayments;
-                $pt['material_balance_kg'] = get_party_material_summary($pdo, $pid)['balance_kg'];
+                $msPt = get_party_material_summary($pdo, $pid);
+                $pt['material_balance_kg'] = $msPt['balance_kg'];
+                $pt['pipes_balance'] = $msPt['pipes_balance'];
             }
             unset($pt);
             json_response(['parties' => $parties]);
@@ -794,7 +809,9 @@ try {
             try {
                 $subtotal = 0.0;
                 $sumRowWt = 0.0;
+                $sumPipes = 0;
                 $clean = [];
+                $stmtPipesPer = $pdo->prepare("SELECT pipes_per_unit FROM products WHERE id=?");
                 foreach ($items as $it) {
                     $pid = (int)($it['product_id'] ?? 0);
                     $qty = (int)($it['qty'] ?? 0);
@@ -802,10 +819,18 @@ try {
                     $rowWt = round($qty * $avgWt, 2);
                     $price = (float)($it['unit_price'] ?? 0);
                     if ($pid <= 0 || $qty <= 0 || $price < 0) throw new RuntimeException('Invalid bill item');
+                    if (isset($it['pipes_used'])) {
+                        $rowPipes = max(0, (int)$it['pipes_used']);
+                    } else {
+                        $stmtPipesPer->execute([$pid]);
+                        $ppu = max(0, (int)$stmtPipesPer->fetchColumn());
+                        $rowPipes = $qty * $ppu;
+                    }
                     $lt = $qty * $price;
                     $subtotal += $lt;
                     $sumRowWt += $rowWt;
-                    $clean[] = [$pid, $qty, $avgWt, $rowWt, $price, $lt];
+                    $sumPipes += $rowPipes;
+                    $clean[] = [$pid, $qty, $avgWt, $rowWt, $rowPipes, $price, $lt];
                 }
                 if ($weightKg <= 0 && $sumRowWt > 0) {
                     $weightKg = round($sumRowWt, 2);
@@ -815,11 +840,11 @@ try {
                 $nextNum = (int)$pdo->query("SELECT COALESCE(MAX(id),0)+1001 FROM bills")->fetchColumn();
                 $billNo = $prefix . $nextNum;
 
-                $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, weight_kg, scrap_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-                    ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $user['id']]);
+                $pdo->prepare("INSERT INTO bills (bill_no, bill_type, party_id, bill_date, subtotal, discount, total_amount, weight_kg, scrap_kg, pipes_used, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$billNo, $billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $sumPipes, $notes, $user['id']]);
                 $billId = (int)$pdo->lastInsertId();
 
-                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, unit_price, line_total) VALUES (?,?,?,?,?,?,?)");
+                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, pipes_used, unit_price, line_total) VALUES (?,?,?,?,?,?,?,?)");
                 $clampSub = $driver === 'mysql' ? 'GREATEST(0, stock_qty - ?)' : 'MAX(0, stock_qty - ?)';
                 $updStock = $billType === 'Sale'
                     ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
@@ -827,7 +852,7 @@ try {
                         ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
                         : null);
                 foreach ($clean as $c) {
-                    $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5]]);
+                    $insItem->execute([$billId, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5], $c[6]]);
                     if ($updStock) $updStock->execute([$c[1], $c[0]]);
                 }
 
@@ -884,7 +909,9 @@ try {
 
                 $subtotal = 0.0;
                 $sumRowWt = 0.0;
+                $sumPipes = 0;
                 $clean = [];
+                $stmtPipesPer = $pdo->prepare("SELECT pipes_per_unit FROM products WHERE id=?");
                 foreach ($items as $it) {
                     $pid = (int)($it['product_id'] ?? 0);
                     $qty = (int)($it['qty'] ?? 0);
@@ -892,27 +919,35 @@ try {
                     $rowWt = round($qty * $avgWt, 2);
                     $price = (float)($it['unit_price'] ?? 0);
                     if ($pid <= 0 || $qty <= 0 || $price < 0) throw new RuntimeException('Invalid bill item');
+                    if (isset($it['pipes_used'])) {
+                        $rowPipes = max(0, (int)$it['pipes_used']);
+                    } else {
+                        $stmtPipesPer->execute([$pid]);
+                        $ppu = max(0, (int)$stmtPipesPer->fetchColumn());
+                        $rowPipes = $qty * $ppu;
+                    }
                     $lt = $qty * $price;
                     $subtotal += $lt;
                     $sumRowWt += $rowWt;
-                    $clean[] = [$pid, $qty, $avgWt, $rowWt, $price, $lt];
+                    $sumPipes += $rowPipes;
+                    $clean[] = [$pid, $qty, $avgWt, $rowWt, $rowPipes, $price, $lt];
                 }
                 if ($weightKg <= 0 && $sumRowWt > 0) {
                     $weightKg = round($sumRowWt, 2);
                 }
                 $total = max(0.0, $subtotal - $discount);
 
-                $pdo->prepare("UPDATE bills SET bill_type=?, party_id=?, bill_date=?, subtotal=?, discount=?, total_amount=?, weight_kg=?, scrap_kg=?, notes=? WHERE id=?")
-                    ->execute([$billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $notes, $id]);
+                $pdo->prepare("UPDATE bills SET bill_type=?, party_id=?, bill_date=?, subtotal=?, discount=?, total_amount=?, weight_kg=?, scrap_kg=?, pipes_used=?, notes=? WHERE id=?")
+                    ->execute([$billType, $partyId, $billDate, $subtotal, $discount, $total, $weightKg, $scrapKg, $sumPipes, $notes, $id]);
 
-                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, unit_price, line_total) VALUES (?,?,?,?,?,?,?)");
+                $insItem = $pdo->prepare("INSERT INTO bill_items (bill_id, product_id, qty, avg_weight_kg, row_weight_kg, pipes_used, unit_price, line_total) VALUES (?,?,?,?,?,?,?,?)");
                 $updStock = $billType === 'Sale'
                     ? $pdo->prepare("UPDATE products SET stock_qty = $clampSub WHERE id=? AND track_stock=1")
                     : ($billType === 'Purchase'
                         ? $pdo->prepare("UPDATE products SET stock_qty = stock_qty + ? WHERE id=? AND track_stock=1")
                         : null);
                 foreach ($clean as $c) {
-                    $insItem->execute([$id, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5]]);
+                    $insItem->execute([$id, $c[0], $c[1], $c[2], $c[3], $c[4], $c[5], $c[6]]);
                     if ($updStock) $updStock->execute([$c[1], $c[0]]);
                 }
 
@@ -1271,42 +1306,45 @@ try {
                 $totalUnits = 0.0;
                 $totalWeightKg = 0.0;
                 $clean = [];
+                $chkMat = $pdo->prepare("SELECT id, tracking_type FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
                 foreach ($items as $it) {
                     $matName = trim((string)($it['material_name'] ?? ''));
                     $matCat = trim((string)($it['material_category'] ?? 'Polymer / Dana'));
                     $color = trim((string)($it['color'] ?? ''));
                     $unitId = !empty($it['unit_id']) ? (int)$it['unit_id'] : null;
                     $unitQty = max(0.0, (float)($it['unit_qty'] ?? 0));
-                    $weightKg = (float)($it['weight_kg'] ?? 0);
-                    if ($weightKg <= 0 && $unitId && $unitQty > 0) {
+                    $weightKg = max(0.0, (float)($it['weight_kg'] ?? 0));
+                    $chkMat->execute([$matName]);
+                    $matRow = $chkMat->fetch();
+                    $trackType = ($it['tracking_type'] ?? ($matRow['tracking_type'] ?? 'Weight')) === 'Piece' ? 'Piece' : 'Weight';
+                    if ($trackType === 'Weight' && $weightKg <= 0 && $unitId && $unitQty > 0) {
                         $stmtU = $pdo->prepare("SELECT kg_per_unit FROM units WHERE id=?");
                         $stmtU->execute([$unitId]);
                         $kgPer = (float)$stmtU->fetchColumn();
                         $weightKg = $unitQty * $kgPer;
                     }
-                    if ($matName === '' || $weightKg <= 0) {
-                        throw new RuntimeException('Each item must have a material name and positive weight (KG)');
+                    if ($matName === '' || ($trackType === 'Weight' && $weightKg <= 0) || ($trackType === 'Piece' && $unitQty <= 0)) {
+                        throw new RuntimeException('Each item must have a material name and positive weight (KG) or piece quantity');
                     }
                     $totalUnits += $unitQty;
                     $totalWeightKg += $weightKg;
-                    $clean[] = [$matName, $matCat, $color, $unitId, $unitQty, $weightKg];
+                    $clean[] = [$matName, $matCat, $trackType, $color, $unitId, $unitQty, $weightKg];
                 }
 
                 $pdo->prepare("INSERT INTO receiving_slips (slip_no, party_id, slip_date, vehicle_no, total_units, total_weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?)")
                     ->execute([$slipNo, $partyId, $slipDate, $vehicleNo, $totalUnits, $totalWeightKg, $notes, $user['id']]);
                 $slipId = (int)$pdo->lastInsertId();
 
-                $chkMat = $pdo->prepare("SELECT id FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
-                $insMat = $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)");
-                $insEntry = $pdo->prepare("INSERT INTO raw_material_entries (party_id, slip_id, entry_type, entry_date, material_name, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,'MaterialIn',?,?,?,?,?,?,?,?,?)");
+                $insMat = $pdo->prepare("INSERT INTO raw_material_items (name, category, tracking_type) VALUES (?,?,?)");
+                $insEntry = $pdo->prepare("INSERT INTO raw_material_entries (party_id, slip_id, entry_type, entry_date, material_name, tracking_type, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,'MaterialIn',?,?,?,?,?,?,?,?,?,?)");
 
                 $itemNotes = $slipNo . ($vehicleNo !== '' ? ' • ' . $vehicleNo : '') . ($notes !== '' ? ' • ' . $notes : '');
-                foreach ($clean as [$matName, $matCat, $color, $unitId, $unitQty, $weightKg]) {
+                foreach ($clean as [$matName, $matCat, $trackType, $color, $unitId, $unitQty, $weightKg]) {
                     $chkMat->execute([$matName]);
-                    if (!$chkMat->fetchColumn()) {
-                        $insMat->execute([$matName, $matCat !== '' ? $matCat : 'Polymer / Dana']);
+                    if (!$chkMat->fetch()) {
+                        $insMat->execute([$matName, $matCat !== '' ? $matCat : 'Polymer / Dana', $trackType]);
                     }
-                    $insEntry->execute([$partyId, $slipId, $slipDate, $matName, $color, $unitId, $unitQty, $unitQty, $weightKg, $itemNotes, $user['id']]);
+                    $insEntry->execute([$partyId, $slipId, $slipDate, $matName, $trackType, $color, $unitId, $unitQty, $unitQty, $weightKg, $itemNotes, $user['id']]);
                 }
 
                 $pdo->commit();
@@ -1390,16 +1428,17 @@ try {
             $id = !empty($in['id']) ? (int)$in['id'] : null;
             $name = trim((string)($in['name'] ?? ''));
             $cat = trim((string)($in['category'] ?? 'Polymer / Dana'));
+            $trackType = ($in['tracking_type'] ?? 'Weight') === 'Piece' ? 'Piece' : 'Weight';
             if ($name === '') json_response(['error' => 'Material name is required'], 422);
             if ($id) {
-                $pdo->prepare("UPDATE raw_material_items SET name=?, category=? WHERE id=?")->execute([$name, $cat, $id]);
+                $pdo->prepare("UPDATE raw_material_items SET name=?, category=?, tracking_type=? WHERE id=?")->execute([$name, $cat, $trackType, $id]);
             } else {
                 $exists = $pdo->prepare("SELECT id FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
                 $exists->execute([$name]);
                 if ($exists->fetchColumn()) {
-                    $pdo->prepare("UPDATE raw_material_items SET category=? WHERE LOWER(name)=LOWER(?)")->execute([$cat, $name]);
+                    $pdo->prepare("UPDATE raw_material_items SET category=?, tracking_type=? WHERE LOWER(name)=LOWER(?)")->execute([$cat, $trackType, $name]);
                 } else {
-                    $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$name, $cat]);
+                    $pdo->prepare("INSERT INTO raw_material_items (name, category, tracking_type) VALUES (?,?,?)")->execute([$name, $cat, $trackType]);
                 }
             }
             json_response(['ok' => true]);
@@ -1426,25 +1465,28 @@ try {
             $unitId = !empty($in['unit_id']) ? (int)$in['unit_id'] : null;
             $unitQty = max(0.0, (float)($in['unit_qty'] ?? 0));
             $bags = max(0.0, (float)($in['bags'] ?? $unitQty));
-            $weightKg = (float)($in['weight_kg'] ?? 0);
-            if ($weightKg <= 0 && $unitId && $unitQty > 0) {
+            $weightKg = max(0.0, (float)($in['weight_kg'] ?? 0));
+
+            $chk = $pdo->prepare("SELECT id, tracking_type FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
+            $chk->execute([$materialName]);
+            $matRow = $chk->fetch();
+            $trackType = ($in['tracking_type'] ?? ($matRow['tracking_type'] ?? 'Weight')) === 'Piece' ? 'Piece' : 'Weight';
+
+            if ($trackType === 'Weight' && $weightKg <= 0 && $unitId && $unitQty > 0) {
                 $kgPer = (float)$pdo->query("SELECT kg_per_unit FROM units WHERE id=$unitId")->fetchColumn();
                 $weightKg = $unitQty * $kgPer;
             }
             $notes = trim((string)($in['notes'] ?? ''));
-            if ($partyId <= 0 || $weightKg <= 0 || $materialName === '') {
-                json_response(['error' => 'Party, material name, and positive weight (KG) are required'], 422);
+            if ($partyId <= 0 || $materialName === '' || ($trackType === 'Weight' && $weightKg <= 0) || ($trackType === 'Piece' && $unitQty <= 0)) {
+                json_response(['error' => 'Party, material name, and positive weight (KG) or piece quantity are required'], 422);
             }
 
-            // Auto-save raw material name + category into catalog if not present
-            $chk = $pdo->prepare("SELECT id FROM raw_material_items WHERE LOWER(name) = LOWER(?)");
-            $chk->execute([$materialName]);
-            if (!$chk->fetchColumn()) {
-                $pdo->prepare("INSERT INTO raw_material_items (name, category) VALUES (?,?)")->execute([$materialName, $materialCat]);
+            if (!$matRow) {
+                $pdo->prepare("INSERT INTO raw_material_items (name, category, tracking_type) VALUES (?,?,?)")->execute([$materialName, $materialCat, $trackType]);
             }
 
-            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-                ->execute([$partyId, $entryType, $entryDate, $materialName, $color, $unitId, $unitQty, $bags, $weightKg, $notes, $user['id']]);
+            $pdo->prepare("INSERT INTO raw_material_entries (party_id, entry_type, entry_date, material_name, tracking_type, color, unit_id, unit_qty, bags, weight_kg, notes, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                ->execute([$partyId, $entryType, $entryDate, $materialName, $trackType, $color, $unitId, $unitQty, $bags, $weightKg, $notes, $user['id']]);
             json_response(['ok' => true]);
         }
 
